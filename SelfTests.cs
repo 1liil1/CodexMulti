@@ -1,0 +1,204 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Microsoft.Data.Sqlite;
+using Tomlyn.Model;
+
+namespace CodexMulti;
+
+public static class SelfTests
+{
+    public static async Task<string> Run()
+    {
+        var results = new List<string>(); var root = Path.Combine(Path.GetTempPath(), "CodexMulti-tests-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
+        void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
+        async Task Test(string name, Func<Task> test) { try { await test(); results.Add("PASS " + name); } catch (Exception ex) { results.Add("FAIL " + name + ": " + Secrets.Redact(ex.ToString())); } }
+        var store = new Store(root); store.Load(false);
+        await Test("Cross-instance conversation links, archived records and read-only transcripts", () =>
+        {
+            var id = Guid.NewGuid();
+            var link = $"codex://threads/{id:D}";
+            Assert(ConversationHistory.TryParseLink(link, out var parsed) && parsed == id, "Copied URI did not parse");
+            Assert(ConversationHistory.TryParseLink($"[聊天]({link}?view=review)", out parsed) && parsed == id, "Markdown URI did not parse");
+            Assert(!ConversationHistory.TryParseLink($"https://threads/{id:D}", out _), "Unexpected protocol accepted");
+            Assert(!ConversationHistory.TryParseLink($"codex://user@threads/{id:D}", out _), "Unexpected authority accepted");
+            Assert(!ConversationHistory.TryParseLink($"codex://threads/{id:D}/extra", out _), "Unexpected path accepted");
+
+            var running = store.Create("第一实例", "ChatGPT");
+            var archived = store.Create("第二实例", "ApiKey");
+            store.Data.Profiles.AddRange(new[] { running, archived });
+            var archivePath = Path.Combine(archived.Home, "archived_sessions", $"rollout-fixture-{id:D}.jsonl");
+            const string transcript = """
+                {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"request"}]}}
+                {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>hidden</environment_context>"}]}}
+                {"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"answer"}]}}
+                {"type":"response_item","payload":{"type":"reasoning","role":"assistant","content":[{"type":"output_text","text":"hidden"}]}}
+                {"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"hidden"}]}}
+                {"type":
+                """;
+            Store.AtomicWrite(archivePath, transcript);
+            Store.AtomicWrite(Path.Combine(archived.Home, "session_index.jsonl"),
+                JsonSerializer.Serialize(new { id, thread_name = "归档对话" }));
+            using (var liveWriter = new FileStream(archivePath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+            {
+                var match = ConversationHistory.Find(ConversationHistory.Locations(store), id).Single();
+                Assert(match.Instance == archived.Name && match.Title == "归档对话", "Link did not resolve to its archived instance");
+                var text = ConversationHistory.ReadTranscript(match);
+                Assert(text.Contains("request") && text.Contains("answer") && !text.Contains("hidden"), "Transcript included hidden content or missed a visible message");
+            }
+            Assert(File.ReadAllText(archivePath) == transcript, "Reading changed the source session");
+
+            Store.AtomicWrite(Path.Combine(running.Home, "sessions", "2026", $"rollout-fixture-{id:D}.jsonl"), transcript);
+            Assert(ConversationHistory.Find(ConversationHistory.Locations(store), id).Length == 2, "Duplicate profile records were lost");
+            Assert(ConversationHistory.Find(ConversationHistory.Locations(store), Guid.NewGuid()).Length == 0, "Missing ID found unrelated history");
+            store.Data.Profiles.RemoveAll(profile => profile == running || profile == archived);
+            return Task.CompletedTask;
+        });
+        await Test("Model refresh: endpoint fallback, catalog compatibility, future IDs, failure preservation, credential isolation",()=>ModelCatalogTests.Run(root));
+        await Test("Stopping one instance tree also closes orphaned helpers and preserves another tree", async () =>
+        {
+            var shell=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),"WindowsPowerShell/v1.0/powershell.exe");
+            async Task<(Process Parent,Process Child)> StartTree()
+            {
+                var info=new ProcessStartInfo(shell){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true};
+                info.ArgumentList.Add("-NoProfile");info.ArgumentList.Add("-Command");
+                info.ArgumentList.Add("$child=Start-Process -FilePath '"+shell.Replace("'","''")+"' -ArgumentList '-NoProfile -Command Start-Sleep -Seconds 90' -WindowStyle Hidden -PassThru; [Console]::WriteLine($child.Id); Start-Sleep -Seconds 90");
+                var process=Process.Start(info)!;
+                try {var id=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));return(process,Process.GetProcessById(int.Parse(id!)));}
+                catch {if(!process.HasExited)process.Kill(true);process.Dispose();throw;}
+            }
+            var target=await StartTree();var keeper=await StartTree();
+            try
+            {
+                // Simulate a desktop app exiting normally while its helper stays alive.
+                await Task.Run(()=>Launcher.StopProcessTree(target.Parent,false,p=>p.Kill()));
+                Assert(target.Parent.HasExited && target.Child.HasExited,"Orphaned helper survived normal stop");
+                Assert(!keeper.Parent.HasExited && !keeper.Child.HasExited,"Another instance was stopped");
+                var replacement=await StartTree();
+                try {await Task.Run(()=>Launcher.StopProcessTree(replacement.Parent,false));Assert(replacement.Parent.HasExited && replacement.Child.HasExited,"Windowless/background stop failed");}
+                finally {if(!replacement.Parent.HasExited)replacement.Parent.Kill(true);if(!replacement.Child.HasExited)replacement.Child.Kill(true);replacement.Parent.Dispose();replacement.Child.Dispose();}
+                var profile=store.Create("PID mismatch fixture","ChatGPT");
+                profile.Process=new ProcessRecord{Pid=keeper.Parent.Id,StartTicks=keeper.Parent.StartTime.ToUniversalTime().Ticks,GuiPath=shell};
+                profile.LastError="old failure";
+                await Launcher.Stop(profile);
+                Assert(!keeper.Parent.HasExited && !keeper.Child.HasExited,"Unrelated/stale PID was terminated");
+                Assert(profile.Process==null && profile.LastError=="","Already stopped metadata was not cleared");
+            }
+            finally
+            {
+                foreach(var process in new[]{target.Parent,target.Child,keeper.Parent,keeper.Child})
+                {try {if(!process.HasExited)process.Kill(true);}finally{process.Dispose();}}
+            }
+        });
+        await Test("Atomic registry replacement tolerates short external read locks", async () =>
+        {
+            var file=Path.Combine(root,"external-read.json");Store.AtomicWrite(file,"before");
+            var handle=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read);var release=Task.Run(async()=>{await Task.Delay(140);handle.Dispose();});
+            Store.AtomicWrite(file,"after");await release;Assert(File.ReadAllText(file)=="after","Atomic replacement failed");
+        });
+        await Test("DPAPI / registry / secret redaction", () =>
+        {
+            var key = "fixture-company-credential-with-special-$`-characters";
+            var p = store.Create("测试", "ApiKey"); p.ProtectedKey = Secrets.Protect(key); store.Data.Profiles.Add(p); store.Save();
+            Assert(!File.ReadAllText(store.RegistryPath).Contains(key), "Plaintext key leaked");
+            Assert(Secrets.Unprotect(p.ProtectedKey) == key, "DPAPI roundtrip failed");
+            Assert(!Secrets.Redact("failure " + key, key).Contains(key), "Redaction failed");
+            var loaded = new Store(root); loaded.Load(false); Assert(loaded.Get(p.Id).Name == "测试", "Registry reload failed"); return Task.CompletedTask;
+        });
+        await Test("Three real child environments / caller environment unchanged", () =>
+        {
+            var vars = new Dictionary<string,string?>();
+            var fixture = new Dictionary<string,string> { ["OPENAI_API_KEY"] = "fixture-credential", ["CODEX_APP_TOOLS_PIPE_PATH"] = "fixture-ipc", ["CODEX_CLI_PATH"] = "fixture-cli", ["LOCALAPPDATA"] = "C:\\fixture-local", ["SOME_PROVIDER_API_KEY"] = "fixture-other-provider" };
+            try
+            {
+                foreach (var kv in fixture) { vars[kv.Key] = Environment.GetEnvironmentVariable(kv.Key); Environment.SetEnvironmentVariable(kv.Key, kv.Value); }
+                var homes = new HashSet<string>(); var ui = new HashSet<string>(); var local = new HashSet<string>();
+                foreach (var i in Enumerable.Range(0,3))
+                {
+                    var p = store.Create("环境" + i, i == 0 ? "ChatGPT" : "ApiKey");
+                    var info = Launcher.BuildStartInfo(p, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell/v1.0/powershell.exe"));
+                    info.ArgumentList.Clear(); foreach (var a in new[] { "-NoProfile", "-Command", "[pscustomobject]@{home=$env:CODEX_HOME;ui=$env:CODEX_ELECTRON_USER_DATA_PATH;local=$env:LOCALAPPDATA;key=[bool]$env:OPENAI_API_KEY;other=[bool]$env:SOME_PROVIDER_API_KEY;pipe=[bool]$env:CODEX_APP_TOOLS_PIPE_PATH;cli=[bool]$env:CODEX_CLI_PATH}|ConvertTo-Json -Compress" }) info.ArgumentList.Add(a);
+                    info.RedirectStandardOutput = true; info.CreateNoWindow = true;
+                    using var process = Process.Start(info)!; var json = process.StandardOutput.ReadToEnd(); process.WaitForExit(); Assert(process.ExitCode == 0, "Child failed");
+                    using var doc = JsonDocument.Parse(json); var r = doc.RootElement;
+                    Assert(r.GetProperty("home").GetString() == p.Home && r.GetProperty("local").GetString() == p.LocalData && r.GetProperty("ui").GetString() == p.UserData, "Wrong directory binding");
+                    foreach (var k in new[] { "key", "other", "pipe", "cli" }) Assert(!r.GetProperty(k).GetBoolean(), "Inherited " + k);
+                    homes.Add(p.Home); ui.Add(p.UserData); local.Add(p.LocalData);
+                }
+                Assert(homes.Count == 3 && ui.Count == 3 && local.Count == 3, "Instance paths collided");
+                foreach (var kv in fixture) Assert(Environment.GetEnvironmentVariable(kv.Key) == kv.Value, "Caller environment mutated");
+            }
+            finally { foreach (var kv in vars) Environment.SetEnvironmentVariable(kv.Key,kv.Value); }
+            return Task.CompletedTask;
+        });
+        await Test("Config preservation / runtime removal / independent API credentials", () =>
+        {
+            var p = store.Create("配置", "ApiKey"); p.BaseUrl = "http://127.0.0.1:12345/v1"; p.Model = "fixture-model"; p.ProtectedKey = Secrets.Protect("fixture-valid-key");
+            Directory.CreateDirectory(p.Home);
+            Store.AtomicWrite(Path.Combine(p.Home,"config.toml"), "# user comment\ncustom_option = true\nnotify = [\n  'C:/cua_node/codex-computer-use.exe',\n  'turn-ended'\n]\n[mcp_servers.node_repl]\ncommand = 'C:/cua_node/node_repl.exe'\n[mcp_servers.node_repl.env]\nCODEX_HOME = 'C:/other-home'\n[mcp_servers.user_tool]\ncommand = 'user-tool'\n[windows]\nsandbox = 'elevated'\n");
+            Config.Apply(p); var text = File.ReadAllText(Path.Combine(p.Home,"config.toml")); var t = Config.Parse(text);
+            Assert(text.Contains("# user comment") && t.ContainsKey("custom_option"), "Custom content lost");
+            Assert(!t.ContainsKey("notify") && !text.Contains("C:/other-home") && !text.Contains("node_repl.exe"), "Runtime path leaked");
+            Assert(((TomlTable)t["mcp_servers"]).ContainsKey("user_tool"), "User MCP removed");
+            Assert(Config.Str((TomlTable)t["windows"],"sandbox") == "unelevated", "Wrong sandbox");
+            using var j = JsonDocument.Parse(File.ReadAllText(Path.Combine(p.Home,"auth.json"))); Assert(j.RootElement.GetProperty("OPENAI_API_KEY").GetString() == "fixture-valid-key", "Wrong key");
+            var first = File.ReadAllText(Path.Combine(p.Home,"config.toml")); Config.Apply(p); Assert(Config.Parse(File.ReadAllText(Path.Combine(p.Home,"config.toml"))).Count == Config.Parse(first).Count,"Repeated config application changed keys");
+            return Task.CompletedTask;
+        });
+        await Test("Read-only CC Switch import / selected provider mapping", () =>
+        {
+            var dbPath = Path.Combine(root,"cc-switch.db");
+            using (var db = new SqliteConnection("Data Source="+dbPath+";Pooling=False"))
+            {
+                db.Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "CREATE TABLE providers(id TEXT,name TEXT,settings_config TEXT,app_type TEXT,sort_index INT,created_at INT);INSERT INTO providers VALUES('a','fixture',$settings,'codex',0,0)";
+                cmd.Parameters.AddWithValue("$settings", JsonSerializer.Serialize(new { auth = new { OPENAI_API_KEY = "fixture-import-key" }, config = "model_provider='gateway'\nmodel='fixture-model'\n[model_providers.gateway]\nbase_url='https://example.invalid/v1'\nwire_api='responses'\n[mcp_servers.old_runtime]\ncommand='do-not-copy'\n" })); cmd.ExecuteNonQuery();
+            }
+            var before = File.ReadAllBytes(dbPath); var list = Imports.Read(dbPath); Assert(list.Count == 1 && list[0].Key == "fixture-import-key", "Import mapping failed");
+            Assert(!list[0].Config.Contains("do-not-copy"), "Unrelated settings copied");
+            Imports.Apply(store,list[0]); Imports.Apply(store,list[0]); Assert(store.Data.Profiles.Count(p=>p.SourceProviderId=="a") == 1,"Duplicate import produced duplicate instance");
+            Assert(before.SequenceEqual(File.ReadAllBytes(dbPath)),"CC Switch database modified"); return Task.CompletedTask;
+        });
+        await Test("History relocation / worktree preservation / pins / SQLite integrity", () =>
+        {
+            var source = Path.Combine(root,"old-home"); var target = Path.Combine(root,"copied-home"); var final = Path.Combine(root,"final-home"); Directory.CreateDirectory(source); Directory.CreateDirectory(target);
+            using (var db = new SqliteConnection("Data Source="+Path.Combine(source,"state_5.sqlite")+";Pooling=False"))
+            {
+                db.Open(); using var cmd = db.CreateCommand(); cmd.CommandText = "CREATE TABLE threads(id TEXT,rollout_path TEXT,cwd TEXT,agent_path TEXT);INSERT INTO threads VALUES('t',$rollout,$cwd,NULL);CREATE TABLE project_roots(path TEXT);INSERT INTO project_roots VALUES('D:/external-project');";
+                cmd.Parameters.AddWithValue("$rollout",Path.Combine(source,"sessions/t.jsonl")); cmd.Parameters.AddWithValue("$cwd",Path.Combine(source,"worktrees/existing")); cmd.ExecuteNonQuery();
+            }
+            File.Copy(Path.Combine(source,"state_5.sqlite"),Path.Combine(target,"state_5.sqlite"));
+            Store.AtomicWrite(Path.Combine(target,".codex-global-state.json"),JsonSerializer.Serialize(new Dictionary<string,object> { ["pinned-thread-ids"] = new[]{"t"}, ["session_path"] = Path.Combine(source,"sessions/t.jsonl") }));
+            Migration.RewriteHistory(target,source,final); Migration.ValidateHistory(source,target);
+            using var verify = new SqliteConnection("Data Source="+Path.Combine(target,"state_5.sqlite")+";Pooling=False"); verify.Open(); using var q=verify.CreateCommand(); q.CommandText="SELECT rollout_path,cwd FROM threads"; using var r=q.ExecuteReader(); r.Read();
+            Assert(Path.GetFullPath(r.GetString(0))==Path.GetFullPath(Path.Combine(final,"sessions/t.jsonl")),"Rollout not relocated"); Assert(r.GetString(1)==Path.Combine(source,"worktrees/existing"),"Worktree was moved");
+            Assert(File.ReadAllText(Path.Combine(target,".codex-global-state.json")).Contains("pinned-thread-ids"),"Pins lost"); return Task.CompletedTask;
+        });
+        await Test("Shared skills exclude built-ins / stale PID rejection", () =>
+        {
+            Directory.CreateDirectory(Path.Combine(store.Shared,"skills/custom")); Store.AtomicWrite(Path.Combine(store.Shared,"skills/custom/SKILL.md"),"fixture-skill"); Store.AtomicWrite(Path.Combine(store.Shared,"AGENTS.md"),"fixture-rules");
+            var p=store.Create("共享","ChatGPT"); store.Sync(p); Assert(File.Exists(Path.Combine(p.Home,"skills/custom/SKILL.md")),"Missing shared skill"); Assert(!Directory.Exists(Path.Combine(p.Home,"skills/.system")),"Builtins copied");
+            using var self=Process.GetCurrentProcess(); p.Process=new ProcessRecord{Pid=self.Id,StartTicks=self.StartTime.ToUniversalTime().Ticks+1,GuiPath=self.MainModule!.FileName!}; Assert(Launcher.Live(p)==null,"Stale PID accepted"); return Task.CompletedTask;
+        });
+        await Test("Existing company snapshot / real schema / preserved pinning", () =>
+        {
+            var original=Path.Combine(Store.UserRoot,".codex"); var source=Path.Combine(original,"state_5.sqlite");
+            if(!File.Exists(source)) return Task.CompletedTask;
+            var target=Path.Combine(root,"existing-company-audit"); Directory.CreateDirectory(target);
+            using(var from=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=source,Mode=SqliteOpenMode.ReadOnly,Pooling=false}.ToString()))
+            using(var to=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=Path.Combine(target,"state_5.sqlite"),Pooling=false}.ToString())) {from.Open();to.Open();from.BackupDatabase(to);}
+            var global=Path.Combine(original,".codex-global-state.json");
+            if(File.Exists(global)) File.Copy(global,Path.Combine(target,".codex-global-state.json"));
+            var before=Migration.ThreadCount(target); Migration.RewriteHistory(target,original,target); Assert(Migration.ThreadCount(target)==before,"Real thread count changed");
+            Migration.ValidateHistory(target,target);
+            using var db=new SqliteConnection("Data Source="+Path.Combine(target,"state_5.sqlite")+";Pooling=False"); db.Open(); using var cmd=db.CreateCommand();cmd.CommandText="SELECT rollout_path FROM threads";using var reader=cmd.ExecuteReader();
+            while(reader.Read()) Assert(!reader.GetString(0).Replace('/','\\').StartsWith(original+"\\",StringComparison.OrdinalIgnoreCase),"A rollout still points to old home");
+            if(File.Exists(global)) {using var a=JsonDocument.Parse(File.ReadAllText(global));using var b=JsonDocument.Parse(File.ReadAllText(Path.Combine(target,".codex-global-state.json")));if(a.RootElement.TryGetProperty("pinned-thread-ids",out var pins))Assert(JsonElement.DeepEquals(pins,b.RootElement.GetProperty("pinned-thread-ids")),"Real pins changed");}
+            return Task.CompletedTask;
+        });
+        results.Add("Fixtures: " + root); return string.Join(Environment.NewLine,results);
+    }
+}
