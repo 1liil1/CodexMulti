@@ -15,6 +15,7 @@ archived_sessions/
 backups/
 logs/
 instances.json
+completion-notices.json
 auth.json
 config.toml
 models_cache.json

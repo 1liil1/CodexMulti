@@ -46,6 +46,11 @@ internal partial class SpeedWindow : Window
         var arrived = next.Except(reminders).Any();
         reminders = next;
         if (arrived) RowsScroll.ScrollToHome();
+        RenderReminders();
+    }
+
+    private void RenderReminders()
+    {
         var count = reminders.Length;
         ReminderPanel.Visibility = Badge.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ReminderHeading.Text = $"已完成 · 待查看  {count}";
@@ -137,6 +142,13 @@ internal partial class SpeedWindow : Window
 
     private void ManagerClick(object sender, RoutedEventArgs e) => manager.Reveal();
     private void HideClick(object sender, RoutedEventArgs e) => manager.SetMonitor(false);
+    private void DismissClick(object sender, RoutedEventArgs e)
+    {
+        var row = (Reminder)((Button)sender).Tag;
+        manager.DismissReminder(row);
+        reminders = reminders.Where(item => item != row).ToArray();
+        RenderReminders();
+    }
     private void ExpandClick(object sender, RoutedEventArgs e) => manager.ExpandClick(sender, e);
     private void JumpClick(object sender, RoutedEventArgs e) => manager.JumpClick(sender, e);
 }

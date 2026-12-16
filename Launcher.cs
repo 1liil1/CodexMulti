@@ -210,7 +210,23 @@ public sealed class Launcher
         SetWindowText(console, "Codex CLI · " + profile.Name);
         return FocusWindow(console);
     }
-    public async Task Launch(Profile p)
+    public static bool IsMinimized(Profile profile)
+    {
+        using var process = Live(profile);
+        if (process == null) return false;
+        var handle = process.MainWindowHandle;
+        return handle == IntPtr.Zero || IsIconic(handle) || !IsWindowVisible(handle);
+    }
+
+    internal static ProcessStartInfo ThreadStartInfo(Profile profile, string gui, Guid threadId)
+    {
+        var info = BuildStartInfo(profile, gui);
+        info.ArgumentList.Add("--single-argument");
+        info.ArgumentList.Add($"codex://threads/{threadId:D}");
+        return info;
+    }
+
+    public async Task Launch(Profile p, Guid? threadId = null)
     {
         if (p.PendingMigration) throw new InvalidOperationException("旧公司数据尚未迁移。请先完全退出旧公司 Codex，再点击“迁移旧公司”。当前个人窗口可以继续使用。");
         p.Status = "正在启动…";
@@ -223,11 +239,26 @@ public sealed class Launcher
             {
                 Discover(p);
                 using var existing = Live(p);
-                if (existing != null) { Activate(existing.Id); return p.Process!; }
+                if (existing != null)
+                {
+                    if (threadId.HasValue)
+                    {
+                        // Deliver the URI through this profile's Electron single-instance lock.
+                        var target = p.Process!.GuiPath;
+                        if (!File.Exists(target)) target = FindGui();
+                        using var relay = Process.Start(ThreadStartInfo(p, target, threadId.Value))
+                            ?? throw new InvalidOperationException("无法将对话链接发送到该实例。");
+                        if (!relay.WaitForExit(9000) || relay.ExitCode != 0)
+                            throw new InvalidOperationException("Codex 尚未确认对话跳转，请稍后重试。");
+                    }
+                    Activate(existing.Id);
+                    return p.Process!;
+                }
                 var gui = FindGui(); VerifyCompatibility(gui);
                 using var terminal = LiveCli(p);
                 if (terminal == null) PrepareProfile(p);
-                using var process = Process.Start(BuildStartInfo(p, gui)) ?? throw new InvalidOperationException("Windows 没有返回启动进程。");
+                var start = threadId.HasValue ? ThreadStartInfo(p, gui, threadId.Value) : BuildStartInfo(p, gui);
+                using var process = Process.Start(start) ?? throw new InvalidOperationException("Windows 没有返回启动进程。");
                 var r = Record(process, gui);
                 if (process.WaitForExit(1800)) throw new InvalidOperationException("Codex 提前退出，退出码 " + process.ExitCode + "。请查看实例日志，数据和登录均已保留。");
                 return r;

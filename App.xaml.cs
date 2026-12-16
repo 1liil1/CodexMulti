@@ -43,9 +43,20 @@ public partial class App : Application
             if (!smoke) _ = Listen(main);
             main.Show();
             if (smoke) { await Task.Delay(1500); main.Capture(e.Args[1]); main.ExitManager(); return; }
+            if (e.Args.Length == 2 && e.Args[0] is "--updated" or "--update-failed")
+            {
+                await ManagerUpdate.Acknowledge(main, store, e.Args);
+                return;
+            }
             await main.HandleArguments(e.Args);
         }
-        catch (Exception ex) { try { Store.AtomicWrite(Path.Combine(Store.PhysicalLocal,"CodexMulti/startup-error.log"),Secrets.Redact(ex.ToString())); } catch {} MessageBox.Show(Secrets.Redact(ex.Message), "Codex 多开管理器", MessageBoxButton.OK, MessageBoxImage.Error); Shutdown(1); }
+        catch (Exception ex)
+        {
+            try { Store.AtomicWrite(Path.Combine(Store.PhysicalLocal,"CodexMulti/startup-error.log"),Secrets.Redact(ex.ToString())); } catch {}
+            if (e.Args.Length == 0 || e.Args[0] != "--updated")
+                MessageBox.Show(Secrets.Redact(ex.Message), "Codex 多开管理器", MessageBoxButton.OK, MessageBoxImage.Error);
+            Shutdown(1);
+        }
     }
     private async Task Listen(MainWindow main)
     {

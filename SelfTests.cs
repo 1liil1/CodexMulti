@@ -18,6 +18,7 @@ public static class SelfTests
         void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
         async Task Test(string name, Func<Task> test) { try { await test(); results.Add("PASS " + name); } catch (Exception ex) { results.Add("FAIL " + name + ": " + Secrets.Redact(ex.ToString())); } }
         var store = new Store(root); store.Load(false);
+        await Test("Stable releases, GitHub fallback, checksum and extraction boundaries", () => UpdateTests.Run(root));
         await Test("Daily usage: simultaneous work, idle gaps, duplicate events, archived and stopped instances", () =>
         {
             var first = store.Create("甲", "ChatGPT");
@@ -108,6 +109,8 @@ public static class SelfTests
                 INSERT INTO thread_read_receipts SELECT id, 't1' FROM threads;
                 INSERT INTO history.thread_turns SELECT id, 't1', 1, 'completed', 1797387718 FROM threads;
                 INSERT INTO history.thread_turns VALUES ('aborted','t2',2,'interrupted',1797387720);
+                ALTER TABLE threads ADD COLUMN rollout_path TEXT;
+                ALTER TABLE threads ADD COLUMN updated_at INTEGER DEFAULT 1797387818;
                 """;
             setup.Parameters.AddWithValue("$path", Path.Combine(folder, "thread_history_1.sqlite"));
             setup.ExecuteNonQuery();
@@ -131,6 +134,32 @@ public static class SelfTests
             Assert(new CompletionReader().Poll(locations, now).Single().TurnId == "new", "New notification lost across restarts");
             Assert(reader.Poll(locations, now.AddHours(24).AddSeconds(-1)).Length == 1, "Recent notification expired too soon");
             Assert(reader.Poll(locations, now.AddHours(24)).Length == 0, "Notification outlived the 24-hour window");
+            var segment = Guid.NewGuid().ToString();
+            update.CommandText = """
+                UPDATE threads SET rollout_path = $path WHERE id='chat';
+                UPDATE thread_read_receipts SET first_unread_turn=NULL WHERE thread_id='chat';
+                INSERT INTO history.thread_turns VALUES ($segment,'continued',1,'inProgress',NULL);
+                """;
+            update.Parameters.AddWithValue("$path", $"rollout-fixture-chat_{segment}.jsonl");
+            update.Parameters.AddWithValue("$segment", segment);
+            update.ExecuteNonQuery();
+            var minimized = new HashSet<string> { "profile" };
+            var current = new CompletionReader(folder);
+            Assert(current.Poll(locations, now, minimized).Length == 0, "Running continuation showed old turn");
+            update.CommandText = "UPDATE history.thread_turns SET status='completed',completed_at=1797387820 WHERE turn_id='continued'";
+            update.ExecuteNonQuery();
+            var held = current.Poll(locations, now.AddSeconds(3), minimized).Single();
+            Assert(held.TurnId == "continued" && held.ThreadId == "chat", "Minimized continuation was lost");
+            var restarted = new CompletionReader(folder);
+            Assert(restarted.Poll(locations, now.AddSeconds(4), minimized).Single() == held, "Pending notice vanished on restart");
+            restarted.Dismiss(held);
+            update.CommandText = "UPDATE thread_read_receipts SET first_unread_turn='continued' WHERE thread_id='chat'";
+            update.ExecuteNonQuery();
+            Assert(restarted.Poll(locations, now.AddSeconds(5), minimized).Length == 0, "Receipt restored a dismissed notice");
+            Assert(new CompletionReader().Poll(locations, now.AddSeconds(5)).Single().TurnId == "continued", "Native unread continuation was missed");
+            var startInfo = Launcher.ThreadStartInfo(store.Create("测试", "ChatGPT"), "ChatGPT.exe", Guid.Parse(segment));
+            Assert(startInfo.ArgumentList[0].StartsWith("--user-data-dir=") &&
+                startInfo.ArgumentList[1] == "--single-argument" && startInfo.ArgumentList[2] == "codex://threads/" + segment, "Wrong thread routing");
             return Task.CompletedTask;
         });
         await Test("Output rates: rolling window, partial writes, concurrent turns, stop and isolation", () =>

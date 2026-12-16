@@ -38,8 +38,7 @@ $shell = New-Object -ComObject WScript.Shell
 $link = $shell.CreateShortcut((Join-Path $desktop 'Codex 多开管理器.lnk'))
 $link.TargetPath = $exe
 $link.WorkingDirectory = $appRoot
-$icon = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'CodexDual/codex.ico'
-if (Test-Path -LiteralPath $icon) { $link.IconLocation = $icon }
+$link.IconLocation = $exe + ',0'
 $link.Save()
 $protocolKey = 'HKCU:\Software\Classes\codex'
 New-Item -Path $protocolKey -Force | Out-Null

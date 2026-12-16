@@ -1,7 +1,7 @@
 <Window x:Class="CodexMulti.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Codex 多开管理器"
         Style="{StaticResource {x:Type Window}}" Width="1190" Height="858" MinWidth="960" MinHeight="590"
-        WindowStartupLocation="CenterScreen">
+        WindowStartupLocation="CenterScreen" Icon="Assets/CodexMulti.ico">
   <Grid Background="{StaticResource Bg}">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
@@ -29,13 +29,16 @@
           </Button>
         </StackPanel>
         <StackPanel Orientation="Horizontal">
-          <Border Width="37" Height="37" Background="#BDAAFF" CornerRadius="11">
-            <Canvas Width="23" Height="21">
-              <Path Data="M3,5 L8,10.5 3,16 M14,5 L19,10.5 14,16" Stroke="#231D38" StrokeLineJoin="Round" StrokeThickness="3.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-            </Canvas>
-          </Border>
+          <Image Width="40" Height="40" Source="Assets/CodexMulti.png" RenderOptions.BitmapScalingMode="HighQuality"/>
           <TextBlock Text="Codex Multi" Margin="12,0,10,0" FontSize="21" FontWeight="SemiBold"/>
           <TextBlock x:Name="VersionLabel" Style="{StaticResource Small}" Margin="0,4,0,0"/>
+          <Button x:Name="UpdateButton" Style="{StaticResource Quiet}" Margin="9,0,0,0" Padding="9,6"
+                  Click="UpdateClick" AutomationProperties.Name="检查更新" ToolTip="检查 Codex Multi 的新版本">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Style="{StaticResource Glyph}" Text="&#xE896;" FontSize="13" Margin="0,0,6,0"/>
+              <TextBlock x:Name="UpdateLabel" Text="检查更新" FontSize="12"/>
+            </StackPanel>
+          </Button>
         </StackPanel>
       </DockPanel>
     </Border>

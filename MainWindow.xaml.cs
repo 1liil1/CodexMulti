@@ -21,8 +21,11 @@ public partial class MainWindow : Window
     private readonly Launcher launcher;
     private readonly Forms.NotifyIcon tray;
     private readonly DispatcherTimer timer;
+    private readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(6) };
+    private Task<ManagerRelease>? releaseCheck;
+    private UpdateWindow? updateWindow;
     private readonly ActivityReader activityReader = new();
-    private readonly CompletionReader completionReader = new();
+    private readonly CompletionReader completionReader;
     private readonly Queue<double> rateTrend = new();
     private readonly SpeedWindow monitor;
     private Profile[] profiles = [];
@@ -37,14 +40,17 @@ public partial class MainWindow : Window
     public MainWindow(Store store, bool smoke = false)
     {
         InitializeComponent(); this.store = store; launcher = new Launcher(store);
+        completionReader = new CompletionReader(smoke ? null : store.Root);
         DailyChart.ItemsSource = hours;
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         Height=Math.Min(Height,SystemParameters.WorkArea.Height-40);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width - 30);
         monitor = new SpeedWindow(this, store);
-        tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "Codex 多开管理器", Visible = true };
+        using var image = Application.GetResourceStream(new Uri("Assets/CodexMulti.ico", UriKind.Relative)).Stream;
+        tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(image, 32, 32), Text = "Codex 多开管理器", Visible = true };
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("打开管理器", null, (_, _) => Dispatcher.Invoke(Reveal));
+        menu.Items.Add("检查更新", null, (_, _) => Dispatcher.Invoke(ShowUpdates));
         menu.Items.Add("显示 / 隐藏速度悬浮窗", null, (_, _) => Dispatcher.Invoke(() => SetMonitor(!monitor.IsVisible)));
         menu.Items.Add("退出管理器（保留 Codex 窗口）", null, (_, _) => Dispatcher.Invoke(ExitManager));
         tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Dispatcher.Invoke(Reveal);
@@ -59,11 +65,67 @@ public partial class MainWindow : Window
             if (!smoke) SetMonitor(store.Data.MonitorVisible, false);
             await SampleAsync();
             timer.Start();
+            if (!smoke && !exiting)
+            {
+                updateTimer.Tick += async (_, _) => await CheckInBackground();
+                updateTimer.Start();
+                await CheckInBackground();
+            }
         };
     }
     public void Reveal() { Show(); WindowState = WindowState.Normal; Activate(); }
     private void ClosingWindow(object? sender, CancelEventArgs e) { if (!exiting) { e.Cancel = true; Hide(); } }
-    public void ExitManager() { exiting = true; timer.Stop(); tray.Dispose(); System.Windows.Application.Current.Shutdown(); }
+    public void ExitManager()
+    {
+        if (updateWindow?.InProgress == true && !updateWindow.HandedOff) { updateWindow.Activate(); return; }
+        exiting = true;
+        timer.Stop();
+        updateTimer.Stop();
+        var icon = tray.Icon;
+        tray.Dispose();
+        icon?.Dispose();
+        Application.Current.Shutdown();
+    }
+
+    private void UpdateClick(object sender, RoutedEventArgs e) => ShowUpdates();
+
+    private void ShowUpdates()
+    {
+        if (updateWindow != null) { updateWindow.Activate(); return; }
+        if (busy) { Footer.Text = "请等待当前操作完成再检查更新。"; return; }
+        Reveal();
+        busy = true;
+        try
+        {
+            updateWindow = new UpdateWindow(this, store);
+            updateWindow.ShowDialog();
+        }
+        finally { updateWindow = null; busy = false; }
+    }
+
+    private async Task CheckInBackground()
+    {
+        try { await CheckRelease(); }
+        catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+    }
+
+    internal Task<ManagerRelease> CheckRelease()
+    {
+        if (releaseCheck is { IsCompleted: false }) return releaseCheck;
+        releaseCheck = FetchRelease();
+        return releaseCheck;
+    }
+
+    private async Task<ManagerRelease> FetchRelease()
+    {
+        using var client = new ReleaseClient();
+        using var timeout = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var latest = await client.Check(timeout.Token);
+        bool newer = latest.Version > ReleaseClient.Current;
+        UpdateLabel.Text = newer ? "升级 " + latest.Tag : "检查更新";
+        UpdateButton.Foreground = (Brush)FindResource(newer ? "Green" : "Muted");
+        return latest;
+    }
     internal void SavePanelSettings()
     {
         if (busy) return;
@@ -88,6 +150,16 @@ public partial class MainWindow : Window
         var tag = ((FrameworkElement)sender).Tag;
         var conversation = tag as ThreadDisplay;
         var profile = conversation?.Instance ?? (tag as Reminder)?.Instance ?? (Profile)tag;
+        var thread = (tag as Reminder)?.Item.ThreadId ?? conversation?.Id;
+        if (thread != null && conversation?.Cli != true && Guid.TryParse(thread, out var threadId))
+        {
+            await Guard(async () =>
+            {
+                await launcher.Launch(profile, threadId);
+                if (tag is Reminder reminder) completionReader.Dismiss(reminder.Item);
+            });
+            return;
+        }
         using var desktop = Launcher.Live(profile);
         using var terminal = Launcher.LiveCli(profile);
         var target = conversation?.Cli == true ? terminal ?? desktop : desktop ?? terminal;
@@ -100,6 +172,11 @@ public partial class MainWindow : Window
         }
         await Guard(() => launcher.Launch(profile), profile);
     }
+    internal void DismissReminder(Reminder reminder)
+    {
+        try { completionReader.Dismiss(reminder.Item); }
+        catch (Exception ex) { Footer.Text = "保存提醒状态失败 " + Secrets.Redact(ex.Message); }
+    }
     private async Task SampleAsync()
     {
         if (sampling || exiting) return;
@@ -109,10 +186,11 @@ public partial class MainWindow : Window
             UpdateStatuses();
             var tracking = profiles;
             var running = tracking.Where(p => p.Running).Select(p => p.Id).ToHashSet();
+            var minimized = tracking.Where(p => p.DesktopRunning && Launcher.IsMinimized(p)).Select(p => p.Id).ToHashSet();
             var all = tracking.Where(p => !p.PendingMigration).Select(p => (p.Id, p.Home)).ToArray();
             var now = DateTimeOffset.UtcNow;
             var (samples, completed) = await Task.Run(() =>
-                (activityReader.Poll(all, now, running), completionReader.Poll(all, now)));
+                (activityReader.Poll(all, now, running), completionReader.Poll(all, now, minimized)));
             if (exiting || tracking != profiles) return;
             var daily = DailyUsage.Combine(samples.Select(sample => sample.Today));
             foreach (var p in tracking)
