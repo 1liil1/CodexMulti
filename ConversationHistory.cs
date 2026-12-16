@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Text;
 using System.Text.Json;
 
@@ -23,23 +24,36 @@ internal static class ConversationHistory
 
     public static bool TryParseLink(string input, out Guid id)
     {
-        var link = input.Trim();
-        var markdownSeparator = link.LastIndexOf("](", StringComparison.Ordinal);
-        if (link.StartsWith('[') && link.EndsWith(')') && markdownSeparator >= 0)
-            link = link[(markdownSeparator + 2)..^1].Trim();
-
         id = default;
-        return Uri.TryCreate(link, UriKind.Absolute, out var uri)
-            && uri.Scheme.Equals("codex", StringComparison.OrdinalIgnoreCase)
-            && uri.Authority.Equals("threads", StringComparison.OrdinalIgnoreCase)
-            && uri.UserInfo.Length == 0
-            && Guid.TryParseExact(uri.AbsolutePath.TrimEnd('/').TrimStart('/'), "D", out id);
+        if (string.IsNullOrWhiteSpace(input)) return false;
+        var candidates = Regex.Matches(input, "(?i)codex://[^\\s<>\\]}\"']+")
+            .Select(match => match.Value)
+            .Append(input.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in candidates)
+        {
+            var link = raw.Trim().TrimEnd('.', ',', ';', ':', '!', '?', '。', '，', '；', '：', '！', '？', ')', ']', '}', '）', '】');
+            if (!Uri.TryCreate(Uri.UnescapeDataString(link), UriKind.Absolute, out var uri) ||
+                !uri.Scheme.Equals("codex", StringComparison.OrdinalIgnoreCase) ||
+                uri.UserInfo.Length != 0 ||
+                (uri.Authority is not ("threads" or "thread"))) continue;
+            var segments = uri.AbsolutePath.Trim('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var value = segments.FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                var query = uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries)
+                    .Select(part => part.Split('=', 2))
+                    .FirstOrDefault(part => part.Length == 2 && part[0] is "id" or "thread" or "thread_id");
+                value = query is { Length: 2 } ? Uri.UnescapeDataString(query[1]) : null;
+            }
+            if (value != null && Guid.TryParse(value.Trim('{', '}'), out id)) return true;
+        }
+        return false;
     }
 
     public static ConversationMatch[] Find(IEnumerable<ConversationLocation> locations, Guid id)
     {
         var matches = new List<ConversationMatch>();
-        var pattern = $"rollout-*-{id:D}.jsonl";
         var options = new EnumerationOptions
         {
             RecurseSubdirectories = true,
@@ -50,16 +64,47 @@ internal static class ConversationHistory
         foreach (var location in locations)
         {
             if (!Directory.Exists(location.Home)) continue;
-            var session = new[] { "sessions", "archived_sessions" }
+            var folders = new[] { "sessions", "archived_sessions" }
                 .Select(folder => Path.Combine(location.Home, folder))
-                .Where(Directory.Exists)
-                .SelectMany(folder => Directory.EnumerateFiles(folder, pattern, options))
+                .Where(Directory.Exists);
+            var allSessions = folders.SelectMany(folder => Directory.EnumerateFiles(folder, "*.jsonl", options));
+            var exact = allSessions.Where(path => Path.GetFileName(path).Contains(id.ToString("D"), StringComparison.OrdinalIgnoreCase) ||
+                    Path.GetFileName(path).Contains(id.ToString("N"), StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(File.GetLastWriteTimeUtc)
-                .FirstOrDefault();
-            if (session != null)
+                .ToList();
+            if (exact.Count == 0)
+            {
+                foreach (var path in allSessions.OrderByDescending(File.GetLastWriteTimeUtc))
+                {
+                    if (ContainsThreadId(path, id)) exact.Add(path);
+                    if (exact.Count > 0) break;
+                }
+            }
+            foreach (var session in exact.Take(8))
                 matches.Add(new ConversationMatch(location.Name, ReadTitle(location.Home, id), session));
         }
         return matches.ToArray();
+    }
+
+    private static bool ContainsThreadId(string path, Guid id)
+    {
+        try
+        {
+            using var reader = OpenHistory(path);
+            // A link mentioned in a message does not identify the session that contains it.
+            var firstLine = reader.ReadLine();
+            using var json = firstLine == null ? null : ParseLine(firstLine);
+            if (json is not null)
+            {
+                var entry = json.RootElement;
+                return Text(entry, "type") == "session_meta" &&
+                    entry.TryGetProperty("payload", out var payload) &&
+                    Guid.TryParse(Text(payload, "id"), out var sessionId) && sessionId == id;
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        return false;
     }
 
     private static StreamReader OpenHistory(string path) =>
@@ -73,7 +118,8 @@ internal static class ConversationHistory
             using var reader = OpenHistory(Path.Combine(home, "session_index.jsonl"));
             while (reader.ReadLine() is { } line)
             {
-                if (!line.Contains(id.ToString("D"), StringComparison.OrdinalIgnoreCase)) continue;
+                if (!line.Contains(id.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
+                    !line.Contains(id.ToString("N"), StringComparison.OrdinalIgnoreCase)) continue;
                 using var json = ParseLine(line);
                 if (json == null) continue;
                 var entry = json.RootElement;

@@ -34,6 +34,11 @@ public partial class App : Application
                     if(ack!=null && ack.StartsWith("error:"))throw new InvalidOperationException(ack[6..]);Shutdown(); return;
                 }
             }
+            if (!smoke)
+            {
+                try { Integration.RegisterProtocol(); }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
+            }
             var store = new Store(); store.Load(); var main = new MainWindow(store); MainWindow = main;
             if (!smoke) _ = Listen(main);
             main.Show();

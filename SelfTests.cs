@@ -24,9 +24,12 @@ public static class SelfTests
             var link = $"codex://threads/{id:D}";
             Assert(ConversationHistory.TryParseLink(link, out var parsed) && parsed == id, "Copied URI did not parse");
             Assert(ConversationHistory.TryParseLink($"[聊天]({link}?view=review)", out parsed) && parsed == id, "Markdown URI did not parse");
+            Assert(ConversationHistory.TryParseLink($"复制内容：\n{link}?profile=company。", out parsed) && parsed == id, "Embedded URI did not parse");
+            Assert(ConversationHistory.TryParseLink($"codex://thread/{id:N}?source=codex", out parsed) && parsed == id, "Compact thread URI did not parse");
+            Assert(ConversationHistory.TryParseLink($"codex://threads?id={id:D}", out parsed) && parsed == id, "Query thread URI did not parse");
             Assert(!ConversationHistory.TryParseLink($"https://threads/{id:D}", out _), "Unexpected protocol accepted");
             Assert(!ConversationHistory.TryParseLink($"codex://user@threads/{id:D}", out _), "Unexpected authority accepted");
-            Assert(!ConversationHistory.TryParseLink($"codex://threads/{id:D}/extra", out _), "Unexpected path accepted");
+            Assert(ConversationHistory.TryParseLink($"codex://threads/{id:D}/extra", out parsed) && parsed == id, "Path suffix URI did not parse");
 
             var running = store.Create("第一实例", "ChatGPT");
             var archived = store.Create("第二实例", "ApiKey");
@@ -51,6 +54,15 @@ public static class SelfTests
                 Assert(text.Contains("request") && text.Contains("answer") && !text.Contains("hidden"), "Transcript included hidden content or missed a visible message");
             }
             Assert(File.ReadAllText(archivePath) == transcript, "Reading changed the source session");
+
+            var renamedId = Guid.NewGuid();
+            var renamedPath = Path.Combine(archived.Home, "sessions", "rollout-renamed.jsonl");
+            Store.AtomicWrite(renamedPath, JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = renamedId } }) + "\n" + transcript);
+            Store.AtomicWrite(Path.Combine(running.Home, "sessions", "rollout-link-mention.jsonl"),
+                JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = Guid.NewGuid() } }) + "\n" +
+                JsonSerializer.Serialize(new { type = "response_item", payload = new { text = $"codex://threads/{renamedId:D}" } }));
+            Assert(ConversationHistory.Find(ConversationHistory.Locations(store), renamedId).Single().SessionPath == renamedPath,
+                "A link mentioned in another session matched the requested conversation");
 
             Store.AtomicWrite(Path.Combine(running.Home, "sessions", "2026", $"rollout-fixture-{id:D}.jsonl"), transcript);
             Assert(ConversationHistory.Find(ConversationHistory.Locations(store), id).Length == 2, "Duplicate profile records were lost");

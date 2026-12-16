@@ -78,7 +78,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             var text = Secrets.Redact(ex.Message, p == null ? "" : Secrets.Unprotect(p.ProtectedKey));
-            if (p != null) { store.Log(p, text); p.Status = "操作失败 · 查看日志"; }
+            if (p != null) { store.Log(p, Secrets.Redact(ex.ToString(), Secrets.Unprotect(p.ProtectedKey))); p.Status = "操作失败 · 查看日志"; }
             Footer.Text = text;
         }
         finally { busy = false; Cards.IsEnabled = true; RefreshCards(); }

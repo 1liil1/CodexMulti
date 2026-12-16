@@ -1,4 +1,4 @@
-# Codex 多开管理器
+﻿# Codex 多开管理器
 
 Windows 本地管理器，使用独立的 CODEX_HOME、Electron userData 和 LOCALAPPDATA 启动多个官方 Codex 窗口。
 
@@ -8,19 +8,23 @@ Windows 本地管理器，使用独立的 CODEX_HOME、Electron userData 和 LOC
 
 也可通过 `CodexMulti.exe --view-thread "codex://threads/…"` 打开查看器。
 
+## Windows 深度链接
+
+安装时会为当前 Windows 用户注册 `codex://` 打开命令。也可以将复制的链接粘贴到“查看对话”。管理器会在各实例的会话和归档中查找，文件名不匹配时会核对会话元数据中的线程 ID。
+
 ## 刷新模型
 
 点击卡片“刷新模型”更新单个实例，或点击顶部“刷新全部模型”。API Key 实例读取自己的 `/models`（必要时尝试 `/v1/models`），使用 Codex 自带元数据及本机最新模型元数据生成独立模型目录；ChatGPT 实例通过官方 CLI 查询自己的模型列表，不复制登录凭据。图片专用模型不会加入聊天模型列表。
 
 刷新后可在“编辑”的模型下拉框直接选择，新模型无需逐个手填；仍支持手动输入自定义模型名。刷新保留当前选用的模型、Key、聊天及其他配置。运行中的 Codex 在重启后读取新列表，管理器会显示配置待重启，不会自动结束任务。列表接口报错时保留上次成功的列表。更换服务地址、Key 或复制实例后，需要为新来源重新刷新。
 
-本机已将多开管理器与新实例数据迁入 `D:/Codex/Multi`；原 `%LOCALAPPDATA%/CodexMulti` 是兼容用的目录链接。后续新实例直接创建在 D 盘。源码仍在 `D:/Work/Tools/CodexMulti`。
-
-独立迁移助手 `D:/Codex/Migration/Move-CodexToD.ps1` 用于在 Codex 完全退出后迁移原账号、聊天、运行时、Codex 文档目录及官方应用包。官方应用包通过 Windows 的 `Add-AppxVolume` / `Move-AppxPackage` 迁移，需要 UAC 管理员确认。数据先复制并校验，再保留旧路径链接；原始备份留在 `D:/Codex/Migration/Originals`。助手须由 Explorer 独立启动，避免 Codex 退出时连同助手一起终止。迁移结果写入 `D:/Codex/Migration/status.json` 和 `migration.log`。
-
 ## 安装与使用
 
-运行 `powershell -NoProfile -ExecutionPolicy Bypass -File ./Install.ps1`。更新前从托盘退出管理器，已启动的 Codex 无需退出。安装位置为 `%LOCALAPPDATA%/CodexMulti/app`，桌面入口为“Codex 多开管理器”。
+1. 在 Windows x64 电脑上先安装官方 Codex 桌面应用。
+2. 下载 [发行版中的 Windows 安装包](https://github.com/1liil1/CodexMulti/releases/latest)，完整解压后双击 `Install.cmd`。安装包自带 .NET 运行时。
+3. 从桌面打开“Codex 多开管理器”。点击“新建实例”设置各自的登录方式，再从实例卡片启动。
+
+更新前请从托盘退出管理器。默认安装到 `%LOCALAPPDATA%/CodexMulti/app`。从源码安装时，请使用 .NET 10 SDK，并在项目目录运行 `powershell -NoProfile -ExecutionPolicy Bypass -File ./Install.ps1`。
 
 新建实例时选择 ChatGPT 或 API Key。API Key 需填写完整服务地址和模型；ChatGPT 在新窗口内完成官方登录。同一账号可建立多个实例，但每个 ChatGPT 副本必须分别登录，不复制 OAuth 刷新令牌。
 

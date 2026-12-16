@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using Microsoft.Win32;
 
 namespace CodexMulti;
 
@@ -9,6 +10,16 @@ public static class Integration
 {
     public static string InstalledExe => Path.Combine(new Store().Root, "app", "CodexMulti.exe");
     public static void Open(string path) => Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    public static void RegisterProtocol()
+    {
+        var executable = InstalledExe;
+        if (!File.Exists(executable)) return;
+        using var protocol = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\codex");
+        protocol!.SetValue("", "URL:Codex conversation");
+        protocol.SetValue("URL Protocol", "");
+        using var command = protocol.CreateSubKey(@"shell\open\command");
+        command!.SetValue("", $"\"{executable}\" --view-thread \"%1\"");
+    }
     public static void Shortcut(Profile? p = null, string? name = null)
     {
         var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
