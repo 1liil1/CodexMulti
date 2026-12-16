@@ -3,3 +3,27 @@ obj/
 publish/
 *.user
 work/
+
+# Local accounts, secrets and session history
+.codex*/
+.cc-switch/
+.env
+.env.local
+profiles/
+sessions/
+archived_sessions/
+backups/
+logs/
+instances.json
+auth.json
+config.toml
+models_cache.json
+codex-multi-models.json
+*.sqlite
+*.sqlite-*
+*.db
+*.log
+*.jsonl
+*.pfx
+*.key
+*.pem

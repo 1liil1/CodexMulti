@@ -1,6 +1,10 @@
 # Codex 多开管理器
 
-Windows 本地管理器，使用独立的 CODEX_HOME、Electron userData 和 LOCALAPPDATA 启动多个官方 Codex 窗口。
+Codex Multi 是一款社区开发的 Windows 多开管理器，支持同时使用多个 ChatGPT 账号和 API Key。每个实例有独立的登录、聊天记录和运行时目录，可分别启动 Codex 桌面窗口或 CLI。
+
+[下载 Windows x64 安装包](https://github.com/1liil1/CodexMulti/releases/latest) · [安装与使用](#安装与使用) · [MIT 许可证](LICENSE)
+
+本项目的管理器源码采用 MIT 许可证。OpenAI 官方 Codex 客户端需单独安装，第三方依赖遵循各自的许可证。
 
 ## 今日用量
 
