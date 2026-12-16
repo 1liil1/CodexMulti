@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 
 namespace CodexMulti;
 
-public sealed class Profile : INotifyPropertyChanged
+public sealed partial class Profile : INotifyPropertyChanged
 {
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "新实例";
@@ -33,6 +33,8 @@ public sealed class Profile : INotifyPropertyChanged
     public DateTimeOffset? ModelsRefreshedAt { get; set; }
     [JsonIgnore] public string ModelsLabel => ModelCatalog.IsCurrent(this) && ModelsRefreshedAt is { } at ? $"{AvailableModels.Count} 个模型 · {at:MM-dd HH:mm} 刷新" : "模型列表尚未刷新";
     public ProcessRecord? Process { get; set; }
+    public ProcessRecord? CliProcess { get; set; }
+    public string CliDirectory { get; set; } = "";
     private string status = "未启动";
     [JsonIgnore] public string Status { get => status; set { status = value; Notify(); } }
     [JsonIgnore] public bool Selected { get; set; }
@@ -52,6 +54,11 @@ public sealed class ProcessRecord
 
 public sealed class Registry
 {
+    public bool MonitorVisible { get; set; } = true;
+    public bool MonitorPinned { get; set; } = true;
+    public int MonitorOpacity { get; set; } = 65;
+    public double? MonitorLeft { get; set; }
+    public double? MonitorTop { get; set; }
     public int SchemaVersion { get; set; } = 1;
     public List<Profile> Profiles { get; set; } = new();
     public bool LegacyShortcutsSwitched { get; set; }

@@ -42,7 +42,7 @@ public sealed class ModelCatalog : IDisposable
         {
             var auth=Path.Combine(p.Home,"auth.json");
             if(!File.Exists(auth)) throw new InvalidOperationException("请先在此实例完成 ChatGPT 登录，再刷新模型。");
-            var response=await NativeModels.List(p,FindCli(p));
+            var response=await NativeModels.List(p,FindCli(p, store));
             choices=response.Where(m=>!m.Hidden).Select(m=>m.Id).Distinct(StringComparer.Ordinal).ToList();
             if(choices.Count==0) throw new InvalidOperationException("官方模型列表为空，原模型列表已保留。");
         }
@@ -129,7 +129,7 @@ public sealed class ModelCatalog : IDisposable
         templates=new(StringComparer.Ordinal);
         foreach(var p in store.Data.Profiles.Where(p=>!p.Archived))
         {
-            try {AddTemplates(templates,ReadBundled(FindCli(p)));break;}catch(FileNotFoundException){}catch(InvalidDataException){}
+            try {AddTemplates(templates,ReadBundled(FindCli(p, store)));break;}catch(FileNotFoundException){}catch(InvalidDataException){}
         }
         var files=store.Data.Profiles.Where(p=>!p.Archived).SelectMany(p=>new[]{CatalogPath(p),Path.Combine(p.Home,"models_cache.json")})
             .Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(File.GetLastWriteTimeUtc);
@@ -143,7 +143,7 @@ public sealed class ModelCatalog : IDisposable
         foreach(var m in models.OfType<JsonObject>())
             if(m["slug"] is JsonValue id && id.TryGetValue<string>(out var slug) && m["model_messages"] is JsonObject) target[slug]=m;
     }
-    private string FindCli(Profile p)
+    internal static string FindCli(Profile p, Store store)
     {
         foreach(var root in new[]{p.LocalData}.Concat(store.Data.Profiles.Where(x=>!x.Archived).Select(x=>x.LocalData)).Append(Store.PhysicalLocal).Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -152,7 +152,9 @@ public sealed class ModelCatalog : IDisposable
             var exe=Directory.GetDirectories(bin).Select(d=>Path.Combine(d,"codex.exe")).Where(File.Exists).OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
             if(exe!=null) return exe;
         }
-        throw new FileNotFoundException("尚未找到 Codex 运行时，请先启动一个实例后再刷新模型。");
+        var standalone = Path.Combine(Store.PhysicalLocal, "Programs/OpenAI/Codex/bin/codex.exe");
+        if (File.Exists(standalone)) return standalone;
+        throw new FileNotFoundException("尚未找到 Codex CLI，请先启动一次桌面实例。");
     }
     internal static JsonObject ReadBundled(string executable)
     {

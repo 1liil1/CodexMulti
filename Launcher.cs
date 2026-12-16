@@ -22,15 +22,21 @@ public sealed class Launcher
         "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "OPENAI_BASE_URL", "OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_IDENTITY_TOKEN", "OPENAI_IDENTITY_TOKEN_AUDIENCE",
         "NODE_REPL_NODE_PATH", "NODE_REPL_TRUSTED_SERVICES", "NODE_REPL_TRUSTED_CODE_PATHS", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE"
     };
-    public static ProcessStartInfo BuildStartInfo(Profile p, string gui)
+    private static ProcessStartInfo IsolatedProcess(Profile p, string executable)
     {
-        var info = new ProcessStartInfo(gui) { UseShellExecute = false, WorkingDirectory = Store.UserRoot, WindowStyle = ProcessWindowStyle.Normal };
+        var info = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = Store.UserRoot, WindowStyle = ProcessWindowStyle.Normal };
         foreach (var name in ClearedVariables) info.Environment.Remove(name);
         // Provider-specific env_key credentials must not leak into a different profile.
         foreach (var name in info.Environment.Keys.Where(k => k.EndsWith("_API_KEY", StringComparison.OrdinalIgnoreCase) || k.StartsWith("CODEX_APP_", StringComparison.OrdinalIgnoreCase)).ToArray()) info.Environment.Remove(name);
         info.Environment["APPDATA"] = Store.PhysicalRoaming;
         info.Environment["LOCALAPPDATA"] = p.LocalData;
         info.Environment["CODEX_HOME"] = p.Home;
+        return info;
+    }
+
+    public static ProcessStartInfo BuildStartInfo(Profile p, string gui)
+    {
+        var info = IsolatedProcess(p, gui);
         info.Environment["CODEX_ELECTRON_USER_DATA_PATH"] = p.UserData;
         info.ArgumentList.Add("--user-data-dir=" + p.UserData);
         return info;
@@ -53,16 +59,24 @@ public sealed class Launcher
         foreach (var hook in new[] { "CODEX_ELECTRON_USER_DATA_PATH", "LOCALAPPDATA", "cua_node", "requestSingleInstanceLock" })
             if (!code.Contains(hook, StringComparison.Ordinal)) throw new InvalidOperationException("此 Codex 版本未通过多开兼容检查：" + hook + "。未启动实例。");
     }
-    public static Process? Live(Profile p)
+    public static Process? Live(Profile p) => LiveRecord(p.Process, false);
+    public static Process? LiveCli(Profile p) => LiveRecord(p.CliProcess, true);
+
+    private static Process? LiveRecord(ProcessRecord? r, bool cli)
     {
-        var r = p.Process; if (r == null) return null;
+        if (r == null) return null;
+        Process? process = null;
         try
         {
-            var process = Process.GetProcessById(r.Pid);
-            if (process.StartTime.ToUniversalTime().Ticks == r.StartTicks && string.Equals(process.MainModule?.FileName, r.GuiPath, StringComparison.OrdinalIgnoreCase) && (process.ProcessName.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) || process.ProcessName.Equals("Codex", StringComparison.OrdinalIgnoreCase))) return process;
-            process.Dispose();
+            process = Process.GetProcessById(r.Pid);
+            var expected = cli ? process.ProcessName.Equals("conhost", StringComparison.OrdinalIgnoreCase)
+                : process.ProcessName.Equals("ChatGPT", StringComparison.OrdinalIgnoreCase) || process.ProcessName.Equals("Codex", StringComparison.OrdinalIgnoreCase);
+            if (expected && process.StartTime.ToUniversalTime().Ticks == r.StartTicks &&
+                string.Equals(process.MainModule?.FileName, r.GuiPath, StringComparison.OrdinalIgnoreCase))
+                return process;
         }
         catch { }
+        process?.Dispose();
         return null;
     }
     public static void Discover(Profile p)
@@ -75,7 +89,7 @@ public sealed class Launcher
             {
                 var command = item["CommandLine"] as string ?? "";
                 if (!command.Contains("--user-data-dir", StringComparison.OrdinalIgnoreCase) || !command.Contains(p.UserData, StringComparison.OrdinalIgnoreCase) || command.Contains("--type=", StringComparison.OrdinalIgnoreCase)) continue;
-                try { using var process = Process.GetProcessById(Convert.ToInt32(item["ProcessId"])); p.Process = Record(process); return; } catch { }
+                try { using var process = Process.GetProcessById(Convert.ToInt32(item["ProcessId"])); p.Process = Record(process, item["ExecutablePath"] as string); return; } catch { }
             }
         }
         p.Process = null;
@@ -90,7 +104,112 @@ public sealed class Launcher
         }
         return false;
     }
-    private static ProcessRecord Record(Process p) => new() { Pid = p.Id, StartTicks = p.StartTime.ToUniversalTime().Ticks, GuiPath = p.MainModule!.FileName! };
+    private static ProcessRecord Record(Process process, string? knownPath)
+    {
+        // The loader can report a null MainModule for the first few milliseconds.
+        var path = knownPath ?? process.MainModule?.FileName;
+        if (string.IsNullOrEmpty(path)) throw new InvalidOperationException("暂时无法读取实例进程路径，请刷新状态。");
+        return new ProcessRecord { Pid = process.Id, StartTicks = process.StartTime.ToUniversalTime().Ticks, GuiPath = path };
+    }
+
+    private void PrepareProfile(Profile p)
+    {
+        foreach (var directory in new[] { p.Home, p.UserData, p.LocalData })
+            Directory.CreateDirectory(directory);
+        Store.Restrict(p.Home);
+        Store.Restrict(p.UserData);
+        store.Sync(p);
+        Config.Apply(p);
+    }
+
+    internal static ProcessStartInfo BuildCliStartInfo(Profile p, string executable, string folder, bool standalone)
+    {
+        if (!Directory.Exists(folder)) throw new DirectoryNotFoundException("请选择有效的 CLI 工作目录。");
+        var info = IsolatedProcess(p, Path.Combine(Environment.SystemDirectory, "conhost.exe"));
+        info.WorkingDirectory = Path.GetFullPath(folder);
+        // Hosts started by an agent can inherit non-interactive terminal hints.
+        info.Environment["TERM"] = "xterm-256color";
+        foreach (var name in new[] { "CODEX_THREAD_ID", "CODEX_TURN_ID", "CODEX_SHELL", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "NO_COLOR" })
+            info.Environment.Remove(name);
+        info.ArgumentList.Add(executable);
+        if (standalone) info.ArgumentList.Add("--no-daemon");
+        info.ArgumentList.Add("--cd");
+        info.ArgumentList.Add(info.WorkingDirectory);
+        return info;
+    }
+
+    private static bool SupportsStandalone(Profile p, string executable)
+    {
+        var help = IsolatedProcess(p, executable);
+        help.CreateNoWindow = true;
+        help.RedirectStandardOutput = true;
+        help.ArgumentList.Add("--help");
+        using var probe = Process.Start(help) ?? throw new InvalidOperationException("无法检查 Codex CLI 版本。");
+        var output = probe.StandardOutput.ReadToEndAsync();
+        if (!probe.WaitForExit(5000))
+        {
+            probe.Kill(true);
+            throw new TimeoutException("Codex CLI 版本检查超时。");
+        }
+        return output.GetAwaiter().GetResult().Contains("--no-daemon", StringComparison.Ordinal);
+    }
+
+    public async Task LaunchCli(Profile p, string folder)
+    {
+        if (p.PendingMigration) throw new InvalidOperationException("请先完成实例迁移。");
+        using var current = LiveCli(p);
+        if (current != null)
+        {
+            if (!ActivateCli(p, current)) throw new InvalidOperationException("CLI 正在启动，稍后可再次定位。");
+            return;
+        }
+        var record = await Task.Run(() =>
+        {
+            var cli = ModelCatalog.FindCli(p, store);
+            var info = BuildCliStartInfo(p, cli, folder, SupportsStandalone(p, cli));
+            Discover(p);
+            using var gui = Live(p);
+            if (gui == null) PrepareProfile(p);
+            // A running desktop keeps ownership of auth/config and its runtime MCP entries.
+            using var terminal = Process.Start(info) ?? throw new InvalidOperationException("无法打开终端。");
+            if (terminal.WaitForExit(1100))
+                throw new InvalidOperationException($"CLI 已退出（{terminal.ExitCode}），请检查实例登录和工作目录。");
+            return Record(terminal, info.FileName);
+        });
+        p.CliProcess = record;
+        p.CliDirectory = Path.GetFullPath(folder);
+        p.LastError = "";
+        store.Save();
+        using var opened = LiveCli(p);
+        if (opened != null) ActivateCli(p, opened);
+    }
+
+    public static bool ActivateCli(Profile profile, Process host)
+    {
+        if (host.HasExited) return false;
+        // Windows may assign the console window to either conhost or its client.
+        var candidates = new HashSet<int> { host.Id };
+        using var searcher = new ManagementObjectSearcher(
+            $"SELECT ProcessId FROM Win32_Process WHERE ParentProcessId={host.Id} AND Name='codex.exe'");
+        foreach (ManagementObject row in searcher.Get())
+        {
+            using (row) candidates.Add(Convert.ToInt32(row["ProcessId"]));
+        }
+        IntPtr console = IntPtr.Zero;
+        EnumWindows((handle, _) =>
+        {
+            GetWindowThreadProcessId(handle, out var owner);
+            if (!candidates.Contains((int)owner)) return true;
+            var kind = new StringBuilder(64);
+            GetClassName(handle, kind, kind.Capacity);
+            if (kind.ToString() != "ConsoleWindowClass") return true;
+            console = handle;
+            return false;
+        }, IntPtr.Zero);
+        if (console == IntPtr.Zero || host.HasExited) return false;
+        SetWindowText(console, "Codex CLI · " + profile.Name);
+        return FocusWindow(console);
+    }
     public async Task Launch(Profile p)
     {
         if (p.PendingMigration) throw new InvalidOperationException("旧公司数据尚未迁移。请先完全退出旧公司 Codex，再点击“迁移旧公司”。当前个人窗口可以继续使用。");
@@ -106,11 +225,10 @@ public sealed class Launcher
                 using var existing = Live(p);
                 if (existing != null) { Activate(existing.Id); return p.Process!; }
                 var gui = FindGui(); VerifyCompatibility(gui);
-                foreach (var d in new[] { p.Home, p.UserData, p.LocalData }) Directory.CreateDirectory(d);
-                Store.Restrict(p.Home); Store.Restrict(p.UserData);
-                store.Sync(p); Config.Apply(p);
+                using var terminal = LiveCli(p);
+                if (terminal == null) PrepareProfile(p);
                 using var process = Process.Start(BuildStartInfo(p, gui)) ?? throw new InvalidOperationException("Windows 没有返回启动进程。");
-                var r = Record(process);
+                var r = Record(process, gui);
                 if (process.WaitForExit(1800)) throw new InvalidOperationException("Codex 提前退出，退出码 " + process.ExitCode + "。请查看实例日志，数据和登录均已保留。");
                 return r;
             }
@@ -126,14 +244,24 @@ public sealed class Launcher
             GetWindowThreadProcessId(handle, out var owner);
             if (owner != pid) return true;
             var title = new StringBuilder(1024); GetWindowText(handle, title, title.Capacity);
-            if (title.Length == 0) return true;
+            if (title.Length == 0 && !IsWindowVisible(handle)) return true;
             candidates.Add((handle,IsWindowVisible(handle),title.ToString())); return true;
         }, IntPtr.Zero);
-        var selected=candidates.OrderByDescending(w=>w.Title.Contains("Codex",StringComparison.OrdinalIgnoreCase)||w.Title.Contains("ChatGPT",StringComparison.OrdinalIgnoreCase)).ThenByDescending(w=>w.Visible).FirstOrDefault();
-        if(selected.Handle==IntPtr.Zero) return false;
-        ShowWindowAsync(selected.Handle, IsIconic(selected.Handle) ? 9 : 5); SetForegroundWindow(selected.Handle); return true;
+        var selected = candidates.Where(w => w.Visible || w.Title.StartsWith("Codex") || w.Title == "ChatGPT")
+            .OrderByDescending(w => w.Visible)
+            .ThenByDescending(w => w.Title.StartsWith("Codex") || w.Title == "ChatGPT")
+            .FirstOrDefault();
+        return FocusWindow(selected.Handle);
     }
-    public static async Task Stop(Profile p, bool force = false)
+
+    private static bool FocusWindow(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero) return false;
+        if (IsIconic(handle) || !IsWindowVisible(handle)) ShowWindowAsync(handle, IsIconic(handle) ? 9 : 5);
+        SetForegroundWindow(handle);
+        return true;
+    }
+    public static async Task Stop(Profile p, bool force = false, bool cliOnly = false)
     {
         p.Status = "正在停止…";
         await Task.Run(() =>
@@ -143,13 +271,21 @@ public sealed class Launcher
             if (!owned) throw new InvalidOperationException("此实例的启动操作尚未结束，请稍后重试停止。");
             try
             {
-                Discover(p);
-                using var process = Live(p);
-                if (process != null) StopProcessTree(process, force);
+                if (!cliOnly)
+                {
+                    Discover(p);
+                    using var process = Live(p);
+                    if (process != null) StopProcessTree(process, force);
+                }
+                using var terminal = LiveCli(p);
+                if (terminal != null) StopProcessTree(terminal, force);
             }
             finally { mutex.ReleaseMutex(); }
         });
-        p.Process = null; p.LastError = ""; p.Status = "已停止";
+        if (!cliOnly) p.Process = null;
+        p.CliProcess = null;
+        p.LastError = "";
+        p.Status = cliOnly ? "CLI 已停止" : "已停止";
     }
     private sealed record TrackedProcess(int Id, long StartTicks);
     private static Process? OpenTracked(TrackedProcess tracked)
@@ -192,6 +328,11 @@ public sealed class Launcher
                 }
                 catch(ArgumentException) { }
                 catch(InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 5)
+                {
+                    // A candidate from the process snapshot may already have exited or its PID
+                    // may have been reused. Only track children with a verified start time.
+                }
             }
         }
     }
@@ -241,5 +382,6 @@ public sealed class Launcher
     [DllImport("user32.dll")] private static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int count);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern bool SetWindowText(IntPtr hwnd, string text);
 }

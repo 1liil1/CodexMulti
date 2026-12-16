@@ -18,6 +18,102 @@ public static class SelfTests
         void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
         async Task Test(string name, Func<Task> test) { try { await test(); results.Add("PASS " + name); } catch (Exception ex) { results.Add("FAIL " + name + ": " + Secrets.Redact(ex.ToString())); } }
         var store = new Store(root); store.Load(false);
+        await Test("Unread reminders follow latest successful turn, read receipt, restart and archive", () =>
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root, "提醒 #1")).FullName;
+            using var state = new SqliteConnection(new SqliteConnectionStringBuilder
+                { DataSource = Path.Combine(folder, "state_5.sqlite"), Pooling = false }.ToString());
+            state.Open();
+            using var setup = state.CreateCommand();
+            setup.CommandText = """
+                ATTACH DATABASE $path AS history;
+                CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT, title TEXT, archived INTEGER, thread_source TEXT);
+                CREATE TABLE thread_read_receipts (thread_id TEXT PRIMARY KEY, first_unread_turn TEXT);
+                CREATE TABLE history.thread_turns (thread_id TEXT, turn_id TEXT, rollout_ordinal INTEGER, status TEXT, completed_at INTEGER);
+                INSERT INTO threads VALUES ('chat', '已完成对话', 'old', 0, 'user'), ('archived', '归档对话', '', 1, 'user'),
+                    ('aborted', '中止对话', '', 0, 'user'), ('internal', '后台', '', 0, 'guardian_review');
+                INSERT INTO thread_read_receipts SELECT id, 't1' FROM threads;
+                INSERT INTO history.thread_turns SELECT id, 't1', 1, 'completed', 1797387718 FROM threads;
+                INSERT INTO history.thread_turns VALUES ('aborted','t2',2,'interrupted',1797387720);
+                """;
+            setup.Parameters.AddWithValue("$path", Path.Combine(folder, "thread_history_1.sqlite"));
+            setup.ExecuteNonQuery();
+            var reader = new CompletionReader();
+            var locations = new[] { ("profile", folder) };
+            var now = DateTimeOffset.FromUnixTimeSeconds(1797387818);
+            Assert(reader.Poll(locations, now).Single().Title == "已完成对话", "Incorrect unread filter");
+            Assert(reader.Poll(locations, now.AddHours(24)).Length == 0, "Old unread conversation stayed visible");
+            using var update = state.CreateCommand();
+            update.CommandText = "UPDATE thread_read_receipts SET first_unread_turn = NULL WHERE thread_id='chat'";
+            update.ExecuteNonQuery();
+            Assert(reader.Poll(locations, now).Length == 0, "Reminder remained after read");
+            update.CommandText = """
+                UPDATE thread_read_receipts SET first_unread_turn = 'new' WHERE thread_id='chat';
+                INSERT INTO history.thread_turns VALUES ('chat','new',2,'inProgress',NULL);
+                """;
+            update.ExecuteNonQuery();
+            Assert(!reader.Poll(locations, now).Any(), "Running turn was presented as complete");
+            update.CommandText = "UPDATE history.thread_turns SET status='completed', completed_at=1797387818 WHERE turn_id='new'";
+            update.ExecuteNonQuery();
+            Assert(new CompletionReader().Poll(locations, now).Single().TurnId == "new", "New notification lost across restarts");
+            Assert(reader.Poll(locations, now.AddHours(24).AddSeconds(-1)).Length == 1, "Recent notification expired too soon");
+            Assert(reader.Poll(locations, now.AddHours(24)).Length == 0, "Notification outlived the 24-hour window");
+            return Task.CompletedTask;
+        });
+        await Test("Output rates: rolling window, partial writes, concurrent turns, stop and isolation", () =>
+        {
+            var now = DateTimeOffset.UtcNow;
+            var a = store.Create("桌面", "ChatGPT");
+            var b = store.Create("终端", "ApiKey");
+            var scanner = new ActivityReader();
+            var sources = new[] { (a.Id, a.Home), (b.Id, b.Home) };
+            string Event(int seconds, object payload) => JsonSerializer.Serialize(new { timestamp = now.AddSeconds(seconds), type = "event_msg", payload }) + "\n";
+            string Usage(int seconds, long total, long last) => Event(seconds, new
+            {
+                type = "token_count",
+                info = new { total_token_usage = new { output_tokens = total }, last_token_usage = new { output_tokens = last, input_tokens = 999999 } }
+            });
+            string CreateTurn(Profile p, int seconds, string source)
+            {
+                var id = Guid.NewGuid();
+                var path = Path.Combine(p.Home, "sessions", "2026", $"rollout-sample-{id}.jsonl");
+                Store.AtomicWrite(path, JsonSerializer.Serialize(new { type = "session_meta", payload = new { id, source } }) + "\n" +
+                    Event(seconds, new { type = "task_started", turn_id = "current" }));
+                return path;
+            }
+            var first = CreateTurn(a, -80, "vscode");
+            var second = CreateTurn(a, -10, "cli");
+            var third = CreateTurn(b, -15, "cli");
+            File.AppendAllText(first, Usage(-40, 5000, 400) + Usage(0, 5400, 400));
+            File.AppendAllText(second, Usage(0, 300, 300) + Usage(0, 300, 300));
+            var split = Usage(0, 90, 90);
+            File.AppendAllText(third, split[..15]);
+            var result = scanner.Poll(sources, now);
+            Assert(result[0].Threads.Length == 2 && Math.Abs(result[0].Rate - 40) < 0.001, "Concurrent rates or cumulative deduplication failed");
+            Assert(result[0].Threads.Single(x => x.IsCli).Output == 300, "CLI thread detection failed");
+            Assert(!result[1].Threads.Single().HasSample, "Partial event counted");
+            File.AppendAllText(third, split[15..]);
+            File.AppendAllText(first, Event(0, new { type = "task_complete", turn_id = "current" }));
+            File.AppendAllText(second, Event(0, new { type = "turn_aborted", turn_id = "current" }));
+            result = scanner.Poll(sources, now);
+            Assert(result[0].Threads.Length == 0 && result[1].Rate == 6, "Completion, abort or split append failed");
+            Assert(scanner.Poll(sources, now.AddSeconds(61))[1].Rate == 0, "Expired tokens retained");
+            Assert(scanner.Poll(sources, now.AddMinutes(11))[1].Threads.Length == 0, "Abandoned turn still counted");
+            return Task.CompletedTask;
+        });
+        await Test("CLI launch: isolated environment and directory argument", () =>
+        {
+            var p = store.Create("终端测试", "ApiKey");
+            var folder = Directory.CreateDirectory(Path.Combine(root, "包含空格 & 项目")).FullName;
+            var info = Launcher.BuildCliStartInfo(p, @"C:\test folder\codex.exe", folder, true);
+            Assert(info.Environment["CODEX_HOME"] == p.Home && info.Environment["LOCALAPPDATA"] == p.LocalData, "Wrong CLI home");
+            Assert(info.Environment["TERM"] != "dumb", "Non-interactive shell mode leaked into CLI");
+            Assert(!info.Environment.ContainsKey("CODEX_ELECTRON_USER_DATA_PATH") &&
+                !info.Environment.ContainsKey("OPENAI_API_KEY") && !info.Environment.ContainsKey("CODEX_APP_TOOLS_PIPE_PATH"), "Cross-instance credential or pipe");
+            Assert(info.ArgumentList.SequenceEqual(new[] { @"C:\test folder\codex.exe", "--no-daemon", "--cd", folder }) &&
+                !info.UseShellExecute && info.WorkingDirectory == folder, "Working directory or CLI routing changed");
+            return Task.CompletedTask;
+        });
         await Test("Cross-instance conversation links, archived records and read-only transcripts", () =>
         {
             var id = Guid.NewGuid();

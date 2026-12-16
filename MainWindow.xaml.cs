@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -20,35 +21,152 @@ public partial class MainWindow : Window
     private readonly Launcher launcher;
     private readonly Forms.NotifyIcon tray;
     private readonly DispatcherTimer timer;
+    private readonly ActivityReader activityReader = new();
+    private readonly CompletionReader completionReader = new();
+    private readonly Queue<double> rateTrend = new();
+    private readonly SpeedWindow monitor;
+    private Profile[] profiles = [];
+    private bool sampling;
+    internal bool IsExiting => exiting;
     private ConversationWindow? conversationWindow;
     private bool exiting;
     private bool busy;
-    public MainWindow(Store store)
+    public MainWindow(Store store, bool smoke = false)
     {
         InitializeComponent(); this.store = store; launcher = new Launcher(store);
+        VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         Height=Math.Min(Height,SystemParameters.WorkArea.Height-40);
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width - 30);
+        monitor = new SpeedWindow(this, store);
         tray = new Forms.NotifyIcon { Icon = System.Drawing.SystemIcons.Application, Text = "Codex 多开管理器", Visible = true };
-        var menu = new Forms.ContextMenuStrip(); menu.Items.Add("打开管理器", null, (_, _) => Dispatcher.Invoke(Reveal)); menu.Items.Add("退出管理器（保留 Codex 窗口）", null, (_, _) => Dispatcher.Invoke(ExitManager));
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add("打开管理器", null, (_, _) => Dispatcher.Invoke(Reveal));
+        menu.Items.Add("显示 / 隐藏速度悬浮窗", null, (_, _) => Dispatcher.Invoke(() => SetMonitor(!monitor.IsVisible)));
+        menu.Items.Add("退出管理器（保留 Codex 窗口）", null, (_, _) => Dispatcher.Invoke(ExitManager));
         tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Dispatcher.Invoke(Reveal);
         Closing += ClosingWindow;
-        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4) }; timer.Tick += (_, _) => UpdateStatuses(); timer.Start();
+        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        timer.Tick += async (_, _) => await SampleAsync();
         foreach (var p in store.Data.Profiles.Where(p => !p.Archived && !p.PendingMigration)) { try { Launcher.Discover(p); } catch { } }
-        RefreshCards(); store.Save();
+        RefreshCards();
+        if (!smoke) store.Save();
+        Loaded += async (_, _) =>
+        {
+            if (!smoke) SetMonitor(store.Data.MonitorVisible, false);
+            await SampleAsync();
+            timer.Start();
+        };
     }
     public void Reveal() { Show(); WindowState = WindowState.Normal; Activate(); }
     private void ClosingWindow(object? sender, CancelEventArgs e) { if (!exiting) { e.Cancel = true; Hide(); } }
     public void ExitManager() { exiting = true; timer.Stop(); tray.Dispose(); System.Windows.Application.Current.Shutdown(); }
+    internal void SavePanelSettings()
+    {
+        if (busy) return;
+        try { store.Save(); }
+        catch (Exception ex) { Footer.Text = "保存悬浮窗设置失败 " + Secrets.Redact(ex.Message); }
+    }
+    internal void SetMonitor(bool visible, bool persist = true)
+    {
+        if (visible) monitor.Show(); else monitor.Hide();
+        store.Data.MonitorVisible = visible;
+        MonitorCaption.Text = visible ? "隐藏悬浮窗" : "显示悬浮窗";
+        if (persist) SavePanelSettings();
+    }
+    private void MonitorClick(object sender, RoutedEventArgs e) => SetMonitor(!monitor.IsVisible);
+    internal void ExpandClick(object sender, RoutedEventArgs e)
+    {
+        var profile = Target(sender);
+        profile.Expanded = !profile.Expanded;
+    }
+    internal async void JumpClick(object sender, RoutedEventArgs e)
+    {
+        var tag = ((FrameworkElement)sender).Tag;
+        var conversation = tag as ThreadDisplay;
+        var profile = conversation?.Instance ?? (tag as Reminder)?.Instance ?? (Profile)tag;
+        using var desktop = Launcher.Live(profile);
+        using var terminal = Launcher.LiveCli(profile);
+        var target = conversation?.Cli == true ? terminal ?? desktop : desktop ?? terminal;
+        if (target != null && (target == terminal ? Launcher.ActivateCli(profile, target) : Launcher.Activate(target.Id))) return;
+        if (target != null)
+        {
+            Reveal();
+            Footer.Text = $"“{profile.Name}”仍在运行，暂时未找到可定位的窗口。";
+            return;
+        }
+        await Guard(() => launcher.Launch(profile), profile);
+    }
+    private async Task SampleAsync()
+    {
+        if (sampling || exiting) return;
+        sampling = true;
+        try
+        {
+            UpdateStatuses();
+            var tracking = profiles;
+            var inputs = tracking.Where(p => !p.PendingMigration && p.Running).Select(p => (p.Id, p.Home)).ToArray();
+            var all = tracking.Where(p => !p.PendingMigration).Select(p => (p.Id, p.Home)).ToArray();
+            var now = DateTimeOffset.UtcNow;
+            var (samples, completed) = await Task.Run(() =>
+                (activityReader.Poll(inputs, now), completionReader.Poll(all, now)));
+            if (exiting || tracking != profiles) return;
+            foreach (var p in tracking)
+                p.ShowActivity(samples.FirstOrDefault(s => s.Id == p.Id) ?? new InstanceActivity(p.Id, []));
+            var rate = tracking.Sum(p => p.Rate);
+            var count = tracking.Sum(p => p.Count);
+            rateTrend.Enqueue(rate);
+            if (rateTrend.Count > 31) rateTrend.Dequeue();
+            TrendLine.Points = Graph.Points(rateTrend, 300, 38);
+            var area = new PointCollection(TrendLine.Points);
+            area.Add(new Point(300, 38));
+            area.Add(new Point(area[0].X, 38));
+            TrendArea.Points = area;
+            TotalRate.Text = rate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+            ConversationCount.Text = count.ToString();
+            monitor.Refresh(tracking, TotalRate.Text, count);
+            monitor.ShowReminders(tracking, completed);
+        }
+        catch (Exception ex) { Footer.Text = "速度统计暂不可用 " + Secrets.Redact(ex.Message); }
+        finally { sampling = false; }
+    }
+    private void SelectAllClick(object sender, RoutedEventArgs e)
+    {
+        foreach (var p in profiles) p.Selected = SelectEvery.IsChecked == true;
+        Cards.Items.Refresh();
+    }
+    private void SelectOneClick(object sender, RoutedEventArgs e) => SelectEvery.IsChecked = profiles.All(p => p.Selected);
     public async Task HandleArguments(string[] args)
     {
         if (args.Length > 0 && args[0] == "--exit") { if(!busy) ExitManager(); return; }
+        if (args.Length >= 2 && args[0] == "--cli")
+        {
+            var p = store.Get(args[1]);
+            var folder = args.Length > 2 ? args[2] : Directory.Exists(p.CliDirectory) ? p.CliDirectory : Store.UserRoot;
+            await Guard(() => launcher.LaunchCli(p, folder), p);
+            return;
+        }
         if (args.Length == 2 && args[0] == "--view-thread") { await ShowConversationWindow().OpenLink(args[1]); return; }
-        if (args.Length >= 2 && args[0] == "--capture") { CaptureWindow(System.Windows.Application.Current.Windows.OfType<Window>().LastOrDefault(w=>w.IsVisible) ?? this,args[1]); return; }
+        if (args.Length >= 2 && args[0] == "--capture")
+        {
+            Window target = args.Length > 2 && args[2] == "monitor" ? monitor :
+                System.Windows.Application.Current.Windows.OfType<Window>().LastOrDefault(w => w.IsVisible && w != monitor) ?? this;
+            CaptureWindow(target, args[1]);
+            return;
+        }
         if (args.Length >= 2 && args[0] == "--launch") { await Guard(async () => await launcher.Launch(store.Get(args[1])), store.Data.Profiles.FirstOrDefault(p => p.Id == args[1])); }
         else if(args.Length>0 && args[0]=="--refresh-models") {await RefreshModelLists(args.Length>1 ? new[]{store.Get(args[1])} : store.Data.Profiles.Where(p=>!p.Archived && !p.PendingMigration).ToArray());}
         else if (args.Length >= 2 && args[0] == "--migrate-company") { var p=store.Get(args[1]);await Guard(async () => await Migration.Company(store,p),p); }
         else if (args.Length > 0 && args[0] == "--export") { Integration.Export(args.Length > 1 ? args[1] : null); }
         else if (args.Length > 0 && args[0] == "--import-api") { await Guard(() => { foreach (var p in Imports.Read().Where(p => p.AuthKind == "ApiKey" && p.Problem == null)) Imports.Apply(store,p); return Task.CompletedTask; }); }
-        else if (args.Length >= 2 && args[0] == "--copy") { await Guard(() => { var p = JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(store.Get(args[1])))!; p.Id=Guid.NewGuid().ToString("N"); p.Name+=" · 副本"; p.Process=null; p.PendingMigration=false; p.SourceProviderId=""; p.AppliedFingerprint=""; p.LastError=""; p.Sandbox="unelevated"; store.SetDirectories(p); store.Data.Profiles.Add(p); store.Save(); return Task.CompletedTask; }); }
+        else if (args.Length >= 2 && args[0] == "--copy")
+        {
+            await Guard(() =>
+            {
+                store.Data.Profiles.Add(Duplicate(store.Get(args[1])));
+                store.Save();
+                return Task.CompletedTask;
+            });
+        }
         else Reveal();
         RefreshCards();
     }
@@ -59,15 +177,31 @@ public partial class MainWindow : Window
         foreach (var p in store.Data.Profiles.Where(p => !p.Archived))
         {
             using var process = Launcher.Live(p);
+            using var terminal = Launcher.LiveCli(p);
             if (p.PendingMigration) p.Status = "等待迁移旧公司记录";
-            else if (process != null) { running++; p.Status = p.AppliedFingerprint.Length > 0 && p.AppliedFingerprint != Config.Fingerprint(p) ? "运行中 · 配置待重启生效" : "运行中"; Launcher.SetWindowLabel(p); }
+            else if (process != null || terminal != null)
+            {
+                running++;
+                p.Status = p.AppliedFingerprint.Length > 0 && p.AppliedFingerprint != Config.Fingerprint(p) ? "运行中 · 配置待重启生效" : "运行中";
+                if (process != null) Launcher.SetWindowLabel(p);
+            }
             else if (p.LastError.Length > 0) p.Status = "启动异常 · 查看日志";
             else if (p.AuthKind == "ChatGPT" && !File.Exists(Path.Combine(p.Home, "auth.json"))) p.Status = "未登录 · 启动后完成官方登录";
             else p.Status = "未启动";
+            p.SetRunning(process != null, terminal != null);
         }
-        Summary.Text = $"{store.Data.Profiles.Count(p => !p.Archived)} 个实例  ·  {running} 个运行中";
+        RunningCount.Text = running.ToString();
+        Summary.Text = "/ " + profiles.Length;
     }
-    private void RefreshCards() { Cards.ItemsSource = null; Cards.ItemsSource = store.Data.Profiles.Where(p => !p.Archived).OrderBy(p=>p.PendingMigration).ToList(); MigrationBanner.Visibility = store.Data.Profiles.Any(p => p.PendingMigration && !p.Archived) ? Visibility.Visible : Visibility.Collapsed; UpdateStatuses(); }
+    private void RefreshCards()
+    {
+        profiles = store.Data.Profiles.Where(p => !p.Archived).OrderBy(p => p.PendingMigration).ToArray();
+        Cards.ItemsSource = profiles;
+        SelectEvery.IsChecked = profiles.Length > 0 && profiles.All(p => p.Selected);
+        MigrationBanner.Visibility = profiles.Any(p => p.PendingMigration) ? Visibility.Visible : Visibility.Collapsed;
+        UpdateStatuses();
+        monitor.Refresh(profiles, TotalRate.Text, profiles.Sum(p => p.Count));
+    }
     private static Profile Target(object sender) => (Profile)((FrameworkElement)sender).Tag;
     private async Task Guard(Func<Task> action, Profile? p = null)
     {
@@ -84,6 +218,21 @@ public partial class MainWindow : Window
         finally { busy = false; Cards.IsEnabled = true; RefreshCards(); }
     }
     private async void LaunchClick(object sender, RoutedEventArgs e) { var p = Target(sender); await Guard(() => launcher.Launch(p), p); }
+    private async void CliClick(object sender, RoutedEventArgs e)
+    {
+        var p = Target(sender);
+        if (p.CliRunning)
+        {
+            await Guard(() => launcher.LaunchCli(p, p.CliDirectory), p);
+            return;
+        }
+        var picker = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = $"选择 {p.Name} 的 CLI 工作目录",
+            InitialDirectory = Directory.Exists(p.CliDirectory) ? p.CliDirectory : Store.UserRoot
+        };
+        if (picker.ShowDialog(this) == true) await Guard(() => launcher.LaunchCli(p, picker.FolderName), p);
+    }
     private async Task RefreshModelLists(Profile[] profiles)
     {
         string? summary=null;
@@ -106,7 +255,7 @@ public partial class MainWindow : Window
     private async void StopClick(object sender, RoutedEventArgs e)
     {
         var p = Target(sender);
-        if (MessageBox.Show(this, $"确定完全停止“{p.Name}”？\n\n此实例正在执行的任务会中断；聊天记录和登录会保留。", "停止实例", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (MessageBox.Show(this, $"确定停止“{p.Name}”的桌面窗口和 CLI？\n\n该实例正在执行的任务将中断。", "停止实例", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         await Guard(async () => { await Launcher.Stop(p); store.Save(); }, p);
         if (p.Process == null && p.LastError.Length == 0) Footer.Text = $"“{p.Name}”已完全停止。";
     }
@@ -123,9 +272,23 @@ public partial class MainWindow : Window
     }
     private void CopyClick(object sender, RoutedEventArgs e)
     {
-        var original = Target(sender); var p = JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(original))!;
-        p.Id = Guid.NewGuid().ToString("N"); p.Name += " · 副本"; p.Process = null; p.PendingMigration = false; p.LastError = ""; p.SourceProviderId = ""; p.AppliedFingerprint = ""; p.Sandbox = "unelevated"; store.SetDirectories(p);
+        var p = Duplicate(Target(sender));
         if (new EditorWindow(p, false) { Owner = this }.ShowDialog() == true) { store.Data.Profiles.Add(p); store.Save(); RefreshCards(); Footer.Text = p.AuthKind == "ChatGPT" ? "副本已创建。启动后请使用同一账号重新完成官方登录。" : "副本已创建，聊天和配置独立保存。"; }
+    }
+    private Profile Duplicate(Profile original)
+    {
+        var copy = JsonSerializer.Deserialize<Profile>(JsonSerializer.Serialize(original))!;
+        copy.Id = Guid.NewGuid().ToString("N");
+        copy.Name += " · 副本";
+        copy.Process = null;
+        copy.CliProcess = null;
+        copy.PendingMigration = false;
+        copy.LastError = "";
+        copy.SourceProviderId = "";
+        copy.AppliedFingerprint = "";
+        copy.Sandbox = "unelevated";
+        store.SetDirectories(copy);
+        return copy;
     }
     private async void ImportClick(object sender, RoutedEventArgs e)
     {
@@ -163,8 +326,39 @@ public partial class MainWindow : Window
     private void MoreClick(object sender, RoutedEventArgs e)
     {
         var p = Target(sender); var menu = new ContextMenu();
+        void AddAction(string title, RoutedEventHandler action)
+        {
+            var item = new MenuItem { Header = title, Tag = p };
+            item.Click += action;
+            menu.Items.Add(item);
+        }
+        AddAction("复制实例", CopyClick);
+        AddAction("刷新模型", RefreshModelsClick);
+        AddAction("打开数据目录", DataClick);
+        AddAction("创建桌面快捷方式", ShortcutClick);
+        AddAction("查看日志", LogClick);
+        if (p.CliRunning)
+        {
+            AddAction("仅关闭 CLI 终端…", async (_, _) =>
+            {
+                if (MessageBox.Show(this, $"关闭“{p.Name}”的 CLI 将中断终端中的任务，确定关闭？", "关闭 CLI",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                await Guard(async () => { await Launcher.Stop(p, cliOnly: true); store.Save(); }, p);
+            });
+        }
         var force = new MenuItem { Header = "强制停止此实例…" }; force.Click += async (_, _) => { if (MessageBox.Show(this, "这会中断此实例中正在运行的任务。确定强制停止？", p.Name, MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) await Guard(async () => { await Launcher.Stop(p, true); store.Save(); }, p); }; menu.Items.Add(force);
-        var archive = new MenuItem { Header = "移出列表（保留数据）" }; archive.Click += (_, _) => { using var process = Launcher.Live(p); if (process != null) { Footer.Text = "请先停止实例。"; return; } if (p.Id is "company" or "personal") { Footer.Text = "原有实例保留在列表中，以便迁移和回滚。"; return; } p.Archived = true; store.Save(); RefreshCards(); }; menu.Items.Add(archive);
+        var archive = new MenuItem { Header = "移出列表（保留数据）" };
+        archive.Click += (_, _) =>
+        {
+            using var process = Launcher.Live(p);
+            using var cli = Launcher.LiveCli(p);
+            if (process != null || cli != null) { Footer.Text = "请先停止实例。"; return; }
+            if (p.Id is "company" or "personal") { Footer.Text = "原有实例保留在列表中，以便迁移和回滚。"; return; }
+            p.Archived = true;
+            store.Save();
+            RefreshCards();
+        };
+        menu.Items.Add(archive);
         var exp = new MenuItem { Header = "导出此实例对话" }; exp.Click += (_, _) => Integration.Export(p.Id); menu.Items.Add(exp); menu.PlacementTarget=(FrameworkElement)sender; menu.Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom; menu.IsOpen = true;
     }
     public void Capture(string file) => CaptureWindow(this,file);

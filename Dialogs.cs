@@ -15,9 +15,12 @@ public sealed class EditorWindow : Window
         Title = editing ? "编辑实例" : "新建实例"; Width = 590; Height = 760; MinHeight = 600; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var outer = new DockPanel { Margin = new Thickness(28) }; Content = outer;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right }; DockPanel.SetDock(buttons, Dock.Bottom); outer.Children.Add(buttons);
-        var save = new Button { Content = "保存实例", Style = (Style)FindResource("Primary"), MinWidth = 110 }; var cancel = new Button { Content = "取消", IsCancel = true }; buttons.Children.Add(save); buttons.Children.Add(cancel);
+        var save = new Button { Content = "保存实例", Style = (Style)FindResource("Primary"), MinWidth = 110 };
+        var cancel = new Button { Content = "取消", IsCancel = true, Margin = new Thickness(0,0,10,0) };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(save);
         var stack = new StackPanel(); outer.Children.Add(new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
-        stack.Children.Add(new TextBlock { Text = "给每个工作上下文一个名字", FontSize = 21, Margin = new Thickness(0,0,0,22) });
+        stack.Children.Add(new TextBlock { Text = Title, FontSize = 21, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,0,0,22) });
         TextBox Field(string label, string value) { stack.Children.Add(new TextBlock { Text = label }); var tb = new TextBox { Text = value }; stack.Children.Add(tb); return tb; }
         var name = Field("实例名称", target.Name);
         stack.Children.Add(new TextBlock { Text = "登录方式" });
@@ -31,8 +34,29 @@ public sealed class EditorWindow : Window
         var model=new ComboBox{IsEditable=true,ItemsSource=ModelCatalog.Choices(target),Text=target.Model,Padding=new Thickness(8),Margin=new Thickness(0,4,0,15)};
         System.Windows.Automation.AutomationProperties.SetAutomationId(model,"ModelChoices");stack.Children.Add(model);
         stack.Children.Add(new TextBlock { Text = "推理强度" }); var effort = new ComboBox { ItemsSource = new[] { "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra" }, SelectedItem = target.Effort, Padding = new Thickness(8), Margin = new Thickness(0,4,0,15) }; stack.Children.Add(effort);
-        stack.Children.Add(new TextBlock { Text = "实例颜色" }); var colors = new[] { "#5B8CFF", "#48C9B0", "#E9AE55", "#B792F8", "#EC87A6", "#6BC8DA" }; var color = new ComboBox { ItemsSource = colors, SelectedItem = colors.Contains(target.Color) ? target.Color : colors[0], Padding = new Thickness(8), Margin = new Thickness(0,4,0,15) }; stack.Children.Add(color);
-        var hint = new TextBlock { Text = "每个实例独立保存登录和聊天。复制 ChatGPT 实例后，需要在新窗口完成一次官方登录。", TextWrapping = TextWrapping.Wrap, Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(0,0,0,20), LineHeight = 22 }; stack.Children.Add(hint);
+        stack.Children.Add(new TextBlock { Text = "实例颜色" });
+        var colors = new[] { "#5B8CFF", "#48C9B0", "#E9AE55", "#B792F8", "#EC87A6", "#6BC8DA" };
+        var selectedColor = target.Color;
+        var palette = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0,8,0,16) };
+        var swatches = new List<Button>();
+        foreach (var hex in colors)
+        {
+            var chip = new Button
+            {
+                Width = 34, Height = 32, Margin = new Thickness(0,0,10,0), Padding = new Thickness(0),
+                Background = (Brush)new BrushConverter().ConvertFromString(hex)!,
+                Foreground = Brushes.Black, Tag = hex, ToolTip = hex,
+                Content = selectedColor == hex ? "✓" : ""
+            };
+            chip.Click += (_, _) =>
+            {
+                selectedColor = hex;
+                foreach (var item in swatches) item.Content = item == chip ? "✓" : "";
+            };
+            swatches.Add(chip);
+            palette.Children.Add(chip);
+        }
+        stack.Children.Add(palette);
         void KindChanged() => api.Visibility = kind.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
         kind.SelectionChanged += (_, _) => KindChanged(); KindChanged();
         save.Click += (_, _) =>
@@ -41,7 +65,7 @@ public sealed class EditorWindow : Window
             {
                 var copy = new Profile { Name = name.Text.Trim(), AuthKind = kind.SelectedIndex == 1 ? "ChatGPT" : "ApiKey", BaseUrl = url.Text.Trim(), Model = model.Text.Trim(), Effort = Convert.ToString(effort.SelectedItem) ?? "high" };
                 var plaintext = key.Password.Length == 0 ? Secrets.Unprotect(target.ProtectedKey) : key.Password.Trim(); Config.Validate(copy, plaintext);
-                target.Name = copy.Name; target.AuthKind = copy.AuthKind; target.BaseUrl = copy.BaseUrl; target.Model = copy.Model; target.Effort = copy.Effort; target.Color = (string)color.SelectedItem;
+                target.Name = copy.Name; target.AuthKind = copy.AuthKind; target.BaseUrl = copy.BaseUrl; target.Model = copy.Model; target.Effort = copy.Effort; target.Color = selectedColor;
                 if (target.AuthKind == "ApiKey" && key.Password.Length > 0) target.ProtectedKey = Secrets.Protect(plaintext);
                 if (target.AuthKind == "ChatGPT") { target.ProtectedKey=""; target.ProtectedProviderConfig=""; target.BaseUrl=""; }
                 DialogResult = true;

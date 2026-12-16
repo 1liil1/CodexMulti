@@ -39,7 +39,7 @@ public partial class App : Application
                 try { Integration.RegisterProtocol(); }
                 catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
             }
-            var store = new Store(); store.Load(); var main = new MainWindow(store); MainWindow = main;
+            var store = new Store(); store.Load(); var main = new MainWindow(store, smoke); MainWindow = main;
             if (!smoke) _ = Listen(main);
             main.Show();
             if (smoke) { await Task.Delay(1500); main.Capture(e.Args[1]); main.ExitManager(); return; }
