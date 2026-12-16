@@ -26,6 +26,9 @@ public partial class MainWindow : Window
     private readonly Queue<double> rateTrend = new();
     private readonly SpeedWindow monitor;
     private Profile[] profiles = [];
+    private string? sortMetric;
+    private bool ascending;
+    private readonly HourBar[] hours = Enumerable.Range(0, 24).Select(hour => new HourBar(hour)).ToArray();
     private bool sampling;
     internal bool IsExiting => exiting;
     private ConversationWindow? conversationWindow;
@@ -34,6 +37,7 @@ public partial class MainWindow : Window
     public MainWindow(Store store, bool smoke = false)
     {
         InitializeComponent(); this.store = store; launcher = new Launcher(store);
+        DailyChart.ItemsSource = hours;
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         Height=Math.Min(Height,SystemParameters.WorkArea.Height-40);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width - 30);
@@ -104,14 +108,17 @@ public partial class MainWindow : Window
         {
             UpdateStatuses();
             var tracking = profiles;
-            var inputs = tracking.Where(p => !p.PendingMigration && p.Running).Select(p => (p.Id, p.Home)).ToArray();
+            var running = tracking.Where(p => p.Running).Select(p => p.Id).ToHashSet();
             var all = tracking.Where(p => !p.PendingMigration).Select(p => (p.Id, p.Home)).ToArray();
             var now = DateTimeOffset.UtcNow;
             var (samples, completed) = await Task.Run(() =>
-                (activityReader.Poll(inputs, now), completionReader.Poll(all, now)));
+                (activityReader.Poll(all, now, running), completionReader.Poll(all, now)));
             if (exiting || tracking != profiles) return;
+            var daily = DailyUsage.Combine(samples.Select(sample => sample.Today));
             foreach (var p in tracking)
-                p.ShowActivity(samples.FirstOrDefault(s => s.Id == p.Id) ?? new InstanceActivity(p.Id, []));
+                p.ShowActivity(samples.FirstOrDefault(s => s.Id == p.Id) ?? new InstanceActivity(p.Id, []), daily.Output);
+            ShowDaily(daily, now, samples.Any(sample => sample.Unavailable));
+            if (sortMetric != null) ApplySort();
             var rate = tracking.Sum(p => p.Rate);
             var count = tracking.Sum(p => p.Count);
             rateTrend.Enqueue(rate);
@@ -122,12 +129,43 @@ public partial class MainWindow : Window
             area.Add(new Point(area[0].X, 38));
             TrendArea.Points = area;
             TotalRate.Text = rate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
-            ConversationCount.Text = count.ToString();
-            monitor.Refresh(tracking, TotalRate.Text, count);
+            ConversationCount.Text = $"{count} 条执行中";
+            monitor.Refresh(tracking, TotalRate.Text, count, TodayRate.Text);
             monitor.ShowReminders(tracking, completed);
         }
         catch (Exception ex) { Footer.Text = "速度统计暂不可用 " + Secrets.Redact(ex.Message); }
         finally { sampling = false; }
+    }
+    private void ShowDaily(DailyUsage daily, DateTimeOffset now, bool incomplete)
+    {
+        var local = now.ToLocalTime();
+        TodayRate.Text = daily.Speed;
+        TodayOutput.Text = daily.Tokens;
+        TodayDuration.Text = daily.Duration;
+        TodaySummary.Text = incomplete ? "部分记录暂不可读" : $"{local:MM/dd}   ·   {daily.Turns} 轮有输出";
+        var peak = daily.Hourly.Max();
+        foreach (var hour in hours) hour.Update(daily.Hourly[hour.Hour], peak, local.Hour);
+    }
+
+    private void SortClick(object sender, RoutedEventArgs e)
+    {
+        var metric = (string)((Button)sender).Tag;
+        if (sortMetric != metric) { sortMetric = metric; ascending = false; }
+        else if (!ascending) ascending = true;
+        else sortMetric = null;
+        SpeedSortIcon.Text = SortGlyph("speed");
+        OutputSortIcon.Text = SortGlyph("output");
+        ApplySort();
+    }
+
+    private string SortGlyph(string metric) => sortMetric != metric ? "\uE8CB" : ascending ? "\uE74A" : "\uE74B";
+
+    private void ApplySort()
+    {
+        double Metric(Profile row) => sortMetric == "output" ? row.Today.Output : row.Today.Rate;
+        var order = sortMetric == null ? profiles :
+            profiles.OrderBy(p => p.Today.Output == 0).ThenBy(p => ascending ? Metric(p) : -Metric(p)).ToArray();
+        if (Cards.ItemsSource is not Profile[] current || !current.SequenceEqual(order)) Cards.ItemsSource = order;
     }
     private void SelectAllClick(object sender, RoutedEventArgs e)
     {
@@ -191,16 +229,17 @@ public partial class MainWindow : Window
             p.SetRunning(process != null, terminal != null);
         }
         RunningCount.Text = running.ToString();
-        Summary.Text = "/ " + profiles.Length;
+        Summary.Text = $"/ {profiles.Length} 运行中";
     }
     private void RefreshCards()
     {
         profiles = store.Data.Profiles.Where(p => !p.Archived).OrderBy(p => p.PendingMigration).ToArray();
-        Cards.ItemsSource = profiles;
+        Cards.ItemsSource = null;
+        ApplySort();
         SelectEvery.IsChecked = profiles.Length > 0 && profiles.All(p => p.Selected);
         MigrationBanner.Visibility = profiles.Any(p => p.PendingMigration) ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatuses();
-        monitor.Refresh(profiles, TotalRate.Text, profiles.Sum(p => p.Count));
+        monitor.Refresh(profiles, TotalRate.Text, profiles.Sum(p => p.Count), TodayRate.Text);
     }
     private static Profile Target(object sender) => (Profile)((FrameworkElement)sender).Tag;
     private async Task Guard(Func<Task> action, Profile? p = null)

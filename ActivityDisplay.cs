@@ -8,9 +8,39 @@ using System.Windows.Media;
 
 namespace CodexMulti;
 
+internal sealed class HourBar(int hour) : System.ComponentModel.INotifyPropertyChanged
+{
+    public int Hour { get; } = hour;
+    public double Height { get; private set; } = 2;
+    public string Fill { get; private set; } = "#343241";
+    public string Hint { get; private set; } = "";
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    public void Update(long output, long peak, int currentHour)
+    {
+        double height = output == 0 ? 2 : Math.Max(4, 37.0 * output / Math.Max(1, peak));
+        string fill = Hour == currentHour ? "#E1D7FF" : output > 0 ? "#AC97F6" :
+            Hour < currentHour ? "#5A536E" : "#383747";
+        string hint = $"{Hour:00}:00 – {Hour + 1:00}:00    {output:N0} token";
+        if (Hint == hint && Fill == fill && Height == height) return;
+        Height = height;
+        Fill = fill;
+        Hint = hint;
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(null));
+    }
+}
+
 public sealed partial class Profile
 {
     private InstanceActivity activity = new("", []);
+    private long totalOutput;
+    [JsonIgnore] internal DailyUsage Today => activity.Today;
+    [JsonIgnore] public string DailySpeed => Today.Speed;
+    [JsonIgnore] public string DailyOutput => Today.Output > 0 ? Today.Tokens : "—";
+    [JsonIgnore] public double Share => totalOutput > 0 ? (double)Today.Output / totalOutput : 0;
+    [JsonIgnore] public string DailyHint => !Available ? "部分本地记录暂时无法读取" : Today.Output == 0
+        ? "今天暂无输出记录"
+        : $"今日输出 {Today.Tokens} token，占总输出的 {Share:P1}\n活跃 {Today.Duration}，共 {Today.Turns} 轮有输出";
     private readonly Queue<double> trend = new();
     [JsonIgnore] public bool DesktopRunning { get; private set; }
     [JsonIgnore] public bool CliRunning { get; private set; }
@@ -47,9 +77,10 @@ public sealed partial class Profile
             Notify(field);
     }
 
-    internal void ShowActivity(InstanceActivity sample)
+    internal void ShowActivity(InstanceActivity sample, long allOutput)
     {
         activity = sample;
+        totalOutput = allOutput;
         trend.Enqueue(sample.Rate);
         if (trend.Count > 31) trend.Dequeue();
         Points = Graph.Points(trend, 84, 24);
@@ -66,7 +97,8 @@ public sealed partial class Profile
             Notify(nameof(Conversations));
         }
         foreach (var field in new[] { nameof(Rate), nameof(RateText), nameof(Active), nameof(Listed),
-                     nameof(Available), nameof(Detail), nameof(ActivityColor), nameof(Points) })
+                     nameof(Available), nameof(Detail), nameof(ActivityColor), nameof(Points),
+                     nameof(DailySpeed), nameof(DailyOutput), nameof(Share), nameof(DailyHint) })
             Notify(field);
     }
 }

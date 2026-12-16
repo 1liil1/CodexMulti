@@ -89,7 +89,7 @@ internal partial class SpeedWindow : Window
         Top = Math.Clamp(Top, area.Top, Math.Max(area.Top, area.Bottom - ActualHeight));
     }
 
-    public void Refresh(Profile[] profiles, string rate, int count)
+    public void Refresh(Profile[] profiles, string rate, int count, string dailyRate)
     {
         var current = profiles.Where(row => row.Listed).ToArray();
         if (!displayed.SequenceEqual(current))
@@ -98,7 +98,7 @@ internal partial class SpeedWindow : Window
             Rows.ItemsSource = displayed;
         }
         Empty.Visibility = current.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Caption.Text = $"{count} 条执行中   ·   60 秒均速";
+        Caption.Text = $"{count} 条执行中   ·   今日均速 {dailyRate} tok/s";
         Total.Text = rate;
     }
 

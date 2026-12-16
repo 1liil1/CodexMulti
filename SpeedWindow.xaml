@@ -30,7 +30,7 @@
       <DockPanel x:Name="Body">
         <DockPanel DockPanel.Dock="Bottom" Margin="5,3,0,0">
           <Button DockPanel.Dock="Right" Content="打开管理器" Style="{StaticResource Quiet}" Padding="4,3" Click="ManagerClick" FontSize="11"/>
-          <TextBlock x:Name="Caption" Style="{StaticResource Small}" FontSize="11" ToolTip="最近 60 秒的平均输出速度，随本地用量记录更新"/>
+          <TextBlock x:Name="Caption" Style="{StaticResource Small}" FontSize="11" ToolTip="顶部显示最近 60 秒速度。今日均速按总输出量和活跃时长计算。"/>
         </DockPanel>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" x:Name="RowsScroll" MaxHeight="510">
           <StackPanel>

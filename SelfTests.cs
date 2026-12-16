@@ -18,6 +18,79 @@ public static class SelfTests
         void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
         async Task Test(string name, Func<Task> test) { try { await test(); results.Add("PASS " + name); } catch (Exception ex) { results.Add("FAIL " + name + ": " + Secrets.Redact(ex.ToString())); } }
         var store = new Store(root); store.Load(false);
+        await Test("Daily usage: simultaneous work, idle gaps, duplicate events, archived and stopped instances", () =>
+        {
+            var first = store.Create("甲", "ChatGPT");
+            var second = store.Create("乙", "ApiKey");
+            var today = new DateTimeOffset(DateTime.Today);
+            var now = today.AddMinutes(10);
+            var sources = new[] { (first.Id, first.Home), (second.Id, second.Home) };
+            var reader = new ActivityReader();
+            string Event(int seconds, object payload) => JsonSerializer.Serialize(
+                new { type = "event_msg", timestamp = today.AddSeconds(seconds), payload }) + "\n";
+            string Count(int seconds, long total, long last) => Event(seconds, new
+            {
+                type = "token_count",
+                info = new
+                {
+                    total_token_usage = new { output_tokens = total, input_tokens = 90000 },
+                    last_token_usage = new { output_tokens = last, reasoning_output_tokens = last / 2 }
+                }
+            });
+            string Start(int seconds, string turn) => Event(seconds, new { type = "task_started", turn_id = turn });
+            string End(int seconds, string turn) => Event(seconds, new { type = "task_complete", turn_id = turn });
+            string Meta(Guid id) => JsonSerializer.Serialize(new { type = "session_meta", payload = new { id } }) + "\n";
+            var thread = Guid.NewGuid();
+            var live = Path.Combine(first.Home, "sessions", $"rollout-session-{thread}.jsonl");
+            var archive = Path.Combine(second.Home, "archived_sessions", "rollout-archive.jsonl");
+            var original = Meta(thread) + Start(10, "a") + Count(18, 10000, 100) + Count(19, 10000, 100) + End(20, "a");
+            Store.AtomicWrite(live, original);
+            Store.AtomicWrite(Path.Combine(first.Home, "sessions", $"rollout-copy-{thread}.jsonl"), original);
+            Store.AtomicWrite(archive, Meta(Guid.NewGuid()) + Start(15, "b") + Count(25, 200, 200) + End(30, "b"));
+            var stopped = new HashSet<string>();
+            var results = reader.Poll(sources, now, stopped);
+            var sum = DailyUsage.Combine(results.Select(x => x.Today));
+            Assert(sum.Output == 300 && sum.Turns == 2 && sum.Hourly.Sum() == 300, "Daily output or turn deduplication failed");
+            Assert(sum.ActiveTime.TotalSeconds == 20 && sum.Rate == 15, "Overlapping windows counted twice");
+            Assert(results[0].Today.Rate == 10 && results[1].Today.Output == 200, "Stopped or archived work missing");
+            File.AppendAllText(live, Start(300, "c") + Count(309, 10030, 30) + Event(310, new { type = "turn_aborted", turn_id = "c" }));
+            var updated = reader.Poll(sources, now, stopped);
+            var restarted = new ActivityReader().Poll(sources, now, stopped);
+            foreach (var snapshot in new[] { updated, restarted })
+            {
+                var totals = DailyUsage.Combine(snapshot.Select(x => x.Today));
+                Assert(totals.Output == 330 && totals.ActiveTime.TotalSeconds == 30 && totals.Rate == 11,
+                    "Restart, incremental append, idle periods or interruption changed daily totals");
+            }
+            return Task.CompletedTask;
+        });
+        await Test("Daily usage: midnight rollover, batch allocation and active turn", () =>
+        {
+            var profile = store.Create("跨日", "ChatGPT");
+            var sources = new[] { (profile.Id, profile.Home) };
+            var reader = new ActivityReader();
+            var midnight = new DateTimeOffset(DateTime.Today);
+            var file = Path.Combine(profile.Home, "sessions", "rollout-crossing.jsonl");
+            string Event(int seconds, object payload) => JsonSerializer.Serialize(
+                new { type = "event_msg", timestamp = midnight.AddSeconds(seconds), payload }) + "\n";
+            string Count(int seconds, int tokens) => Event(seconds, new
+            {
+                type = "token_count", info = new { last_token_usage = new { output_tokens = tokens } }
+            });
+            Store.AtomicWrite(file, JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = Guid.NewGuid() } }) + "\n" +
+                Event(-20, new { type = "task_started" }) + Count(-10, 200));
+            Assert(reader.Poll(sources, midnight.AddSeconds(-5)).Single().Today.Output == 200, "Prior day total missing");
+            File.AppendAllText(file, Count(10, 100));
+            var active = reader.Poll(sources, midnight.AddSeconds(15)).Single();
+            Assert(active.Today.Hourly[0] == 50 && active.Today.Output == 50 && active.Today.ActiveTime.TotalSeconds == 15,
+                "Cross-midnight usage was not split at local midnight");
+            File.AppendAllText(file, Event(20, new { type = "task_complete" }));
+            var closed = reader.Poll(sources, midnight.AddMinutes(1)).Single();
+            Assert(closed.Today.Rate == 2.5 && closed.Rate == 0, "Completion erased daily history or retained live speed");
+            var empty = reader.Poll(sources, midnight.AddDays(1)).Single();
+            Assert(empty.Today.Output == 0 && empty.Today.ActiveTime == TimeSpan.Zero && empty.Today.Speed == "—", "Stale data on a new day");
+            return Task.CompletedTask;
+        });
         await Test("Unread reminders follow latest successful turn, read receipt, restart and archive", () =>
         {
             var folder = Directory.CreateDirectory(Path.Combine(root, "提醒 #1")).FullName;
