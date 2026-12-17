@@ -56,6 +56,7 @@ public sealed class ProcessRecord
 
 public sealed class Registry
 {
+    public HashSet<string> HiddenMetrics { get; set; } = ["speed", "output"];
     public bool MonitorVisible { get; set; } = true;
     public bool MonitorPinned { get; set; } = true;
     public int MonitorOpacity { get; set; } = 65;

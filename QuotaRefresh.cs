@@ -36,12 +36,6 @@ public partial class MainWindow
     private readonly CancellationTokenSource quotaShutdown = new();
     private bool quotaReady;
 
-    private void SetMetricWidths()
-    {
-        Resources["ModelWidth"] = ActualWidth < 1210 ? new GridLength(0) : new GridLength(1.06, GridUnitType.Star);
-        Resources["OutputWidth"] = new GridLength(ActualWidth < 1050 ? 0 : 98);
-    }
-
     private void QuotaClick(object sender, RoutedEventArgs e) => PollQuotas(true);
 
     private void PollQuotas(bool force = false)

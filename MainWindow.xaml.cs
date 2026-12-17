@@ -45,7 +45,7 @@ public partial class MainWindow : Window
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         Height=Math.Min(Height,SystemParameters.WorkArea.Height-40);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width - 30);
-        SizeChanged += (_, _) => SetMetricWidths();
+        InitializeColumns();
         monitor = new SpeedWindow(this, store);
         using var image = Application.GetResourceStream(new Uri("Assets/CodexMulti.ico", UriKind.Relative)).Stream;
         tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(image, 32, 32), Text = "Codex 多开管理器", Visible = true };
@@ -243,9 +243,6 @@ public partial class MainWindow : Window
         if (sortMetric != metric) { sortMetric = metric; ascending = fastestFirst; }
         else if (ascending == fastestFirst) ascending = !ascending;
         else sortMetric = null;
-        SpeedSortIcon.Text = SortGlyph("speed");
-        FirstTokenSortIcon.Text = SortGlyph("ttft");
-        OutputSortIcon.Text = SortGlyph("output");
         ApplySort();
     }
 
@@ -253,6 +250,9 @@ public partial class MainWindow : Window
 
     private void ApplySort()
     {
+        SpeedSortIcon.Text = SortGlyph("speed");
+        FirstTokenSortIcon.Text = SortGlyph("ttft");
+        OutputSortIcon.Text = SortGlyph("output");
         double? Metric(Profile row) => sortMetric switch
         {
             "ttft" => row.Today.FirstToken.MeanMs,

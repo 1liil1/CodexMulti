@@ -3,8 +3,34 @@
         Style="{StaticResource {x:Type Window}}" Width="1380" Height="858" MinWidth="960" MinHeight="590"
         WindowStartupLocation="CenterScreen" Icon="Assets/CodexMulti.ico">
   <Window.Resources>
-    <GridLength x:Key="ModelWidth">1.06*</GridLength>
-    <GridLength x:Key="OutputWidth">98</GridLength>
+    <Style x:Key="ColumnMenuItem" TargetType="MenuItem">
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="MenuItem">
+            <Border x:Name="Tile" Background="Transparent" Padding="12,8" CornerRadius="6" MinWidth="176">
+              <DockPanel>
+                <Border x:Name="Box" Width="16" Height="16" CornerRadius="4" BorderThickness="1"
+                        BorderBrush="#62677B" Background="#1A1B23" Margin="0,0,12,0" DockPanel.Dock="Left">
+                  <Path x:Name="Tick" Visibility="Hidden" Stroke="#261E39" StrokeThickness="1.7" Data="M0,4 L3,7 9,0"
+                        StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <ContentPresenter ContentSource="Header" VerticalAlignment="Center"/>
+              </DockPanel>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsChecked" Value="True">
+                <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
+                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+              </Trigger>
+              <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Tile" Property="Background" Value="#39364B"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
   </Window.Resources>
   <Grid Background="{StaticResource Bg}">
     <Grid.RowDefinitions>
@@ -202,53 +228,98 @@
       </StackPanel>
     </DockPanel>
     <Border Grid.Row="4" Margin="28,0,28,0" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="13" Background="{StaticResource Panel}">
-      <DockPanel Margin="1">
-        <Grid DockPanel.Dock="Top" Margin="18,11,19,11">
+      <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="1">
+        <ScrollViewer.Resources>
+          <Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}">
+            <Style.Triggers>
+              <Trigger Property="Orientation" Value="Horizontal">
+                <Setter Property="Width" Value="Auto"/>
+                <Setter Property="Height" Value="10"/>
+                <Setter Property="Template">
+                  <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                      <Track x:Name="PART_Track" Orientation="Horizontal">
+                        <Track.Thumb>
+                          <Thumb><Thumb.Template><ControlTemplate TargetType="Thumb">
+                            <Border Background="#535765" CornerRadius="4" Margin="0,2"/>
+                          </ControlTemplate></Thumb.Template></Thumb>
+                        </Track.Thumb>
+                      </Track>
+                    </ControlTemplate>
+                  </Setter.Value>
+                </Setter>
+              </Trigger>
+            </Style.Triggers>
+          </Style>
+        </ScrollViewer.Resources>
+      <DockPanel x:Name="ColumnTable">
+        <Grid DockPanel.Dock="Top" x:Name="ColumnHeader" Height="46" Background="Transparent"
+              ToolTip="右键选择显示的指标" AutomationProperties.Name="实例表头">
+          <Grid.ContextMenu>
+            <ContextMenu ItemContainerStyle="{StaticResource ColumnMenuItem}"
+                         AutomationProperties.Name="选择显示列"/>
+          </Grid.ContextMenu>
+          <Grid>
+            <Grid.Style>
+              <Style TargetType="Grid">
+                <Setter Property="Margin" Value="18,0,9,0"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding ComputedVerticalScrollBarVisibility, ElementName=InstanceScroll}" Value="Visible">
+                    <Setter Property="Margin" Value="18,0,18,0"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Grid.Style>
           <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="32"/><ColumnDefinition Width="1.32*"/><ColumnDefinition Width="{DynamicResource ModelWidth}"/>
-            <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="80"/>
-            <ColumnDefinition Width="80"/><ColumnDefinition Width="90"/><ColumnDefinition Width="{DynamicResource OutputWidth}"/>
-            <ColumnDefinition Width="156"/><ColumnDefinition Width="237"/>
+            <ColumnDefinition Width="32"/><ColumnDefinition Width="1.32*"/><ColumnDefinition Width="1.06*"/>
+            <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="{DynamicResource liveWidth}"/>
+            <ColumnDefinition Width="{DynamicResource speedWidth}"/><ColumnDefinition Width="{DynamicResource ttftWidth}"/><ColumnDefinition Width="{DynamicResource outputWidth}"/>
+            <ColumnDefinition Width="{DynamicResource quotaWidth}"/><ColumnDefinition Width="237"/>
           </Grid.ColumnDefinitions>
           <CheckBox x:Name="SelectEvery" Click="SelectAllClick" ToolTip="全选实例"/>
           <TextBlock Grid.Column="1" Text="实例 / 服务" Style="{StaticResource Small}"/>
           <TextBlock Grid.Column="2" Text="默认模型" Style="{StaticResource Small}"/>
           <TextBlock Grid.Column="3" Text="状态" Style="{StaticResource Small}"/>
-          <TextBlock Grid.Column="4" Text="实时 tok/s" Style="{StaticResource Small}" ToolTip="点击速度可展开执行中的对话"/>
-          <Button Grid.Column="5" Tag="speed" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按今日均速排序" ToolTip="按今日均速排序（tok/s），再次点击升序，第三次恢复原顺序">
+          <TextBlock Grid.Column="4" Visibility="{DynamicResource liveVisibility}" Text="实时 tok/s" Style="{StaticResource Small}" ToolTip="点击速度可展开执行中的对话"/>
+          <Button Grid.Column="5" Visibility="{DynamicResource speedVisibility}" Tag="speed" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按今日均速排序" ToolTip="按今日均速排序（tok/s），再次点击升序，第三次恢复原顺序">
             <StackPanel Orientation="Horizontal">
-              <TextBlock Text="今日均速" Style="{StaticResource Small}" Foreground="{StaticResource Accent}"/>
-              <TextBlock x:Name="SpeedSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="11" Foreground="{StaticResource Accent}" Margin="5,0,0,0"/>
+              <TextBlock Text="今日均速" Style="{StaticResource Small}"/>
+              <TextBlock x:Name="SpeedSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="10" Foreground="{StaticResource Muted}" Margin="5,0,0,0"/>
             </StackPanel>
           </Button>
-          <Button Grid.Column="6" Tag="ttft" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按平均首字耗时排序" ToolTip="今日平均首字耗时，点击从快到慢排序，再次点击反向，第三次恢复原顺序">
+          <Button Grid.Column="6" Visibility="{DynamicResource ttftVisibility}" Tag="ttft" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按平均首字耗时排序" ToolTip="今日平均首字耗时，点击从快到慢排序，再次点击反向，第三次恢复原顺序">
             <StackPanel Orientation="Horizontal">
-              <TextBlock Text="首字耗时" Style="{StaticResource Small}" Foreground="#E1C398"/>
-              <TextBlock x:Name="FirstTokenSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="11" Foreground="#E1C398" Margin="5,0,0,0"/>
+              <TextBlock Text="首字耗时" Style="{StaticResource Small}"/>
+              <TextBlock x:Name="FirstTokenSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="10" Foreground="{StaticResource Muted}" Margin="5,0,0,0"/>
             </StackPanel>
           </Button>
-          <Button Grid.Column="7" Tag="output" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按今日输出排序" ToolTip="按今日输出 token 数排序">
+          <Button Grid.Column="7" Visibility="{DynamicResource outputVisibility}" Tag="output" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按今日输出排序" ToolTip="按今日输出 token 数排序">
             <StackPanel Orientation="Horizontal">
               <TextBlock Text="今日输出" Style="{StaticResource Small}"/>
               <TextBlock x:Name="OutputSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="11" Foreground="{StaticResource Muted}" Margin="5,0,0,0"/>
             </StackPanel>
           </Button>
-          <TextBlock Grid.Column="8" Text="剩余额度" Style="{StaticResource Small}" Foreground="#A7DCCF"
+          <TextBlock Grid.Column="8" Visibility="{DynamicResource quotaVisibility}" Text="剩余额度" Style="{StaticResource Small}"
                      ToolTip="悬停查看消费、重置和更新详情。≈ 表示根据自定义周上限估算。"/>
           <TextBlock Grid.Column="9" Text="操作" Style="{StaticResource Small}" Margin="5,0,0,0"/>
+          <Button x:Name="ColumnPicker" Grid.Column="9" HorizontalAlignment="Right" Style="{StaticResource IconButton}"
+                  ToolTip="选择显示列 · 也可右键表头" AutomationProperties.Name="选择显示列" Click="ShowColumns">
+            <Path Data="M1,1 H16 V13 H1 Z M6,1 V13 M11,1 V13" Stroke="#B9BACA" StrokeThickness="1.3" StrokeLineJoin="Round"/>
+          </Button>
+          </Grid>
         </Grid>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <ScrollViewer x:Name="InstanceScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <ItemsControl x:Name="Cards">
             <ItemsControl.ItemTemplate>
               <DataTemplate>
-                <Border BorderThickness="0,1,0,0" BorderBrush="#2A2D37" Padding="17,0,9,0" Background="Transparent" x:Name="InstanceRow">
+                <Border BorderThickness="0,1,0,0" BorderBrush="#2A2D37" Padding="18,0,9,0" Background="Transparent" x:Name="InstanceRow">
                   <StackPanel>
                     <Grid Height="76">
                       <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="32"/><ColumnDefinition Width="1.32*"/><ColumnDefinition Width="{DynamicResource ModelWidth}"/>
-                        <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="80"/>
-                        <ColumnDefinition Width="80"/><ColumnDefinition Width="90"/><ColumnDefinition Width="{DynamicResource OutputWidth}"/>
-                        <ColumnDefinition Width="156"/><ColumnDefinition Width="237"/>
+                        <ColumnDefinition Width="32"/><ColumnDefinition Width="1.32*"/><ColumnDefinition Width="1.06*"/>
+                        <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="{DynamicResource liveWidth}"/>
+                        <ColumnDefinition Width="{DynamicResource speedWidth}"/><ColumnDefinition Width="{DynamicResource ttftWidth}"/><ColumnDefinition Width="{DynamicResource outputWidth}"/>
+                        <ColumnDefinition Width="{DynamicResource quotaWidth}"/><ColumnDefinition Width="237"/>
                       </Grid.ColumnDefinitions>
                       <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}" Click="SelectOneClick" ToolTip="选择此实例"/>
                       <Grid Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center">
@@ -266,25 +337,28 @@
                         <TextBlock Text="{Binding ModelName}" FontSize="13"/>
                         <TextBlock Text="{Binding KeyLabel}" FontSize="12" Foreground="{StaticResource Muted}" Margin="0,5,0,0"/>
                       </StackPanel>
-                      <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="{Binding Status}">
+                      <Button Grid.Column="3" Tag="{Binding}" Click="ExpandClick" Style="{StaticResource Quiet}" Padding="0,6"
+                              HorizontalContentAlignment="Left" AutomationProperties.Name="通过状态展开对话" ToolTip="点击状态展开或收起对话">
+                      <StackPanel VerticalAlignment="Center" Margin="0,0,8,0" ToolTip="{Binding Status}">
                         <DockPanel>
                           <Ellipse Width="7" Height="7" Fill="{Binding ActivityColor}" Margin="0,0,7,0"/>
-                          <TextBlock Text="{Binding LiveStatus}" Foreground="{Binding ActivityColor}"/>
+                          <TextBlock Text="{Binding LiveStatus}" Foreground="#DCE0EB"/>
                         </DockPanel>
                         <TextBlock x:Name="RunDetail" Text="{Binding Detail}" Style="{StaticResource Small}" Margin="0,4,0,0"/>
                       </StackPanel>
-                      <Button Grid.Column="4" Style="{StaticResource Quiet}" Padding="0,8" HorizontalContentAlignment="Left"
+                      </Button>
+                      <Button Grid.Column="4" Visibility="{DynamicResource liveVisibility}" Style="{StaticResource Quiet}" Padding="0,8" HorizontalContentAlignment="Left"
                               Tag="{Binding}" Click="ExpandClick" ToolTip="展开或收起执行中的对话" AutomationProperties.Name="展开对话">
                         <StackPanel Orientation="Horizontal">
                           <TextBlock x:Name="InlineRate" Text="{Binding RateText}" FontSize="16" FontWeight="SemiBold" MinWidth="48"/>
                           <TextBlock x:Name="Arrow" Text="&#xE76C;" FontSize="10" Style="{StaticResource Glyph}" Foreground="{StaticResource Muted}"/>
                         </StackPanel>
                       </Button>
-                      <TextBlock Grid.Column="5" Text="{Binding DailySpeed}" FontSize="16" FontWeight="SemiBold"
+                      <TextBlock Grid.Column="5" Visibility="{DynamicResource speedVisibility}" Text="{Binding DailySpeed}" FontSize="15" FontWeight="SemiBold"
                                  Foreground="{StaticResource Accent}" ToolTip="{Binding DailyHint}"/>
-                      <TextBlock Grid.Column="6" Text="{Binding DailyFirstToken}" FontSize="15" FontWeight="SemiBold"
-                                 Foreground="#FFD79B" ToolTip="{Binding FirstTokenHint}"/>
-                      <StackPanel Grid.Column="7" VerticalAlignment="Center" Margin="0,0,16,0" ToolTip="{Binding DailyHint}">
+                      <TextBlock Grid.Column="6" Visibility="{DynamicResource ttftVisibility}" Text="{Binding DailyFirstToken}" FontSize="14" FontWeight="SemiBold"
+                                 Foreground="#E1E4F0" ToolTip="{Binding FirstTokenHint}"/>
+                      <StackPanel Grid.Column="7" Visibility="{DynamicResource outputVisibility}" VerticalAlignment="Center" Margin="0,0,16,0" ToolTip="{Binding DailyHint}">
                         <TextBlock Text="{Binding DailyOutput}" FontWeight="SemiBold"/>
                         <ProgressBar Value="{Binding Share, Mode=OneWay}" Minimum="0" Maximum="1" Height="4" Margin="0,7,0,0">
                           <ProgressBar.Template>
@@ -297,14 +371,14 @@
                           </ProgressBar.Template>
                         </ProgressBar>
                       </StackPanel>
-                      <ItemsControl Grid.Column="8" ItemsSource="{Binding Quota.Lines}" VerticalAlignment="Center"
+                      <ItemsControl Grid.Column="8" Visibility="{DynamicResource quotaVisibility}" ItemsSource="{Binding Quota.Lines}" VerticalAlignment="Center"
                                     ToolTip="{Binding Quota.Hint}" ToolTipService.ShowDuration="30000"
                                     Margin="0,0,17,0" Background="Transparent" AutomationProperties.Name="剩余额度">
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
                             <Grid Height="22">
                               <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="34"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
                               </Grid.ColumnDefinitions>
                               <TextBlock Text="{Binding Label}" Style="{StaticResource Small}" Foreground="#B8BECD"/>
                               <ProgressBar Grid.Column="1" VerticalAlignment="Center" Height="5" Minimum="0" Maximum="100"
@@ -320,7 +394,7 @@
                                 </ProgressBar.Template>
                               </ProgressBar>
                               <TextBlock Grid.Column="2" Text="{Binding Amount}" Foreground="{Binding Color}" FontSize="12"
-                                         FontWeight="SemiBold" HorizontalAlignment="Right"/>
+                                         FontWeight="SemiBold" MinWidth="40" TextAlignment="Right" HorizontalAlignment="Right"/>
                             </Grid>
                           </DataTemplate>
                         </ItemsControl.ItemTemplate>
@@ -377,6 +451,7 @@
           </ItemsControl>
         </ScrollViewer>
       </DockPanel>
+      </ScrollViewer>
     </Border>
     <StackPanel Grid.Row="5" Margin="22,10,22,13">
       <TextBlock x:Name="Footer" TextWrapping="Wrap" Margin="6,0,6,6" Foreground="{StaticResource Muted}"/>
