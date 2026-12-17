@@ -43,7 +43,7 @@ internal partial class SpeedWindow : Window
                 !owner.Conversations.Any(thread => thread.Id == item.ThreadId))
             .Select(item => new Reminder(owners[item.ProfileId], item)).ToArray();
         if (next.SequenceEqual(reminders)) return;
-        var arrived = next.Except(reminders).Any();
+        var arrived = next.Select(r => r.Item).Except(reminders.Select(r => r.Item)).Any();
         reminders = next;
         if (arrived) RowsScroll.ScrollToHome();
         RenderReminders();
@@ -94,7 +94,7 @@ internal partial class SpeedWindow : Window
         Top = Math.Clamp(Top, area.Top, Math.Max(area.Top, area.Bottom - ActualHeight));
     }
 
-    public void Refresh(Profile[] profiles, string rate, int count, string dailyRate)
+    public void Refresh(Profile[] profiles, string rate, int count, DailyUsage daily)
     {
         var current = profiles.Where(row => row.Listed).ToArray();
         if (!displayed.SequenceEqual(current))
@@ -103,7 +103,8 @@ internal partial class SpeedWindow : Window
             Rows.ItemsSource = displayed;
         }
         Empty.Visibility = current.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        Caption.Text = $"{count} 条执行中   ·   今日均速 {dailyRate} tok/s";
+        Caption.Text = $"{count} 条执行中  ·  今日均速 {daily.Speed} tok/s  ·  首字 {daily.FirstToken.Average}";
+        Caption.ToolTip = "顶部显示最近 60 秒速度。今日均速按总输出量和活跃时长计算。\n" + daily.FirstToken.Hint;
         Total.Text = rate;
     }
 

@@ -6,6 +6,46 @@ using System.Linq;
 namespace CodexMulti;
 
 internal readonly record struct ActiveSpan(DateTimeOffset Start, DateTimeOffset End);
+internal readonly record struct FirstTokenSample(string TurnKey, DateTimeOffset Finished, long Milliseconds);
+
+internal sealed class FirstTokenStats
+{
+    public FirstTokenSample[] Samples { get; }
+    public double? MeanMs { get; }
+    public string Average => MeanMs is { } mean ? Format(mean) : "—";
+    public string Hint { get; }
+
+    public FirstTokenStats(IEnumerable<FirstTokenSample> samples)
+    {
+        Samples = samples.ToArray();
+        if (Samples.Length == 0)
+        {
+            Hint = "今天暂无首字耗时记录。回合完成后，Codex 上报的首个 token 耗时才会计入。";
+            return;
+        }
+        var times = Samples.Select(s => s.Milliseconds).Order().ToArray();
+        MeanMs = times.Average();
+        var median = (times[(times.Length - 1) / 2] + (double)times[times.Length / 2]) / 2;
+        var p95 = times[(int)Math.Ceiling(times.Length * 0.95) - 1];
+        var latest = Samples.MaxBy(s => s.Finished);
+        Hint = $"今日平均首字耗时 {Average}   ·   {times.Length} 轮\n" +
+            $"中位数 {Format(median)}   ·   P95 {Format(p95)}\n" +
+            $"最近一轮 {Format(latest.Milliseconds)}   ·   {latest.Finished.ToLocalTime():HH:mm}\n" +
+            "仅统计今天完成且有首个 token 耗时记录的回合。";
+    }
+
+    public long? Find(string threadId, string turnId)
+    {
+        var key = $"{threadId}/{turnId}";
+        foreach (var sample in Samples)
+            if (sample.TurnKey == key) return sample.Milliseconds;
+        return null;
+    }
+
+    public static string Format(double ms) => ms < 1000
+        ? ms.ToString("0", CultureInfo.InvariantCulture) + " ms"
+        : (ms / 1000).ToString("0.00", CultureInfo.InvariantCulture) + " 秒";
+}
 
 // Keep only counters and time ranges. The session log can rotate between turns of one thread.
 internal sealed class DailyTurn(string id, DateTimeOffset start)
@@ -38,6 +78,7 @@ internal sealed class DailyUsage
     private readonly List<ActiveSpan> spans = new();
     public long[] Hourly { get; } = new long[24];
     public long Output { get; private set; }
+    public FirstTokenStats FirstToken { get; private init; } = new([]);
     public int Turns { get; private set; }
     public TimeSpan ActiveTime { get; private set; }
     public double Rate => Output / Math.Max(1, ActiveTime.TotalSeconds);
@@ -48,9 +89,14 @@ internal sealed class DailyUsage
         : ActiveTime.TotalMinutes >= 1 ? $"{ActiveTime.Minutes} 分 {ActiveTime.Seconds:00} 秒"
         : $"{(int)ActiveTime.TotalSeconds} 秒";
 
-    public static DailyUsage ForInstance(IEnumerable<DailyTurn> turns, DateTimeOffset midnight, DateTimeOffset now)
+    public static DailyUsage ForInstance(IEnumerable<DailyTurn> turns, IEnumerable<FirstTokenSample> firstTokens,
+        DateTimeOffset midnight, DateTimeOffset now)
     {
-        var usage = new DailyUsage();
+        var usage = new DailyUsage
+        {
+            FirstToken = new(firstTokens.Where(s => s.Finished >= midnight && s.Finished <= now)
+                .DistinctBy(s => s.TurnKey))
+        };
         // Replayed copies of a turn in a rotated file must count only once.
         foreach (var group in turns.GroupBy(turn => turn.Id))
         {
@@ -71,8 +117,10 @@ internal sealed class DailyUsage
 
     public static DailyUsage Combine(IEnumerable<DailyUsage> instances)
     {
-        var usage = new DailyUsage();
-        foreach (var instance in instances)
+        var all = instances.ToArray();
+        // Pool individual turns so each has the same weight regardless of instance activity.
+        var usage = new DailyUsage { FirstToken = new(all.SelectMany(i => i.FirstToken.Samples)) };
+        foreach (var instance in all)
         {
             usage.Output += instance.Output;
             usage.Turns += instance.Turns;

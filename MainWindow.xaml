@@ -1,6 +1,6 @@
 <Window x:Class="CodexMulti.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="Codex 多开管理器"
-        Style="{StaticResource {x:Type Window}}" Width="1190" Height="858" MinWidth="960" MinHeight="590"
+        Style="{StaticResource {x:Type Window}}" Width="1240" Height="858" MinWidth="960" MinHeight="590"
         WindowStartupLocation="CenterScreen" Icon="Assets/CodexMulti.ico">
   <Grid Background="{StaticResource Bg}">
     <Grid.RowDefinitions>
@@ -84,14 +84,24 @@
                 <RowDefinition Height="Auto"/>
               </Grid.RowDefinitions>
               <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="1.1*"/><ColumnDefinition Width="1.03*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                 <StackPanel Margin="0,0,8,0" ToolTip="今日所有受管理实例的输出 token，包含已停止实例与归档对话">
                   <TextBlock Text="今日输出 · token" Style="{StaticResource Small}"/>
-                  <TextBlock x:Name="TodayOutput" Text="—" Style="{StaticResource Number}" FontSize="21" Margin="0,3,0,0"/>
+                  <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,3,0,0">
+                    <TextBlock x:Name="TodayOutput" Text="—" Style="{StaticResource Number}" FontSize="21"/>
+                  </Viewbox>
                 </StackPanel>
-                <StackPanel Grid.Column="1" ToolTip="今天有输出的回合合计活跃时长，重叠部分只计一次">
+                <StackPanel Grid.Column="1" Margin="0,0,8,0" ToolTip="今天有输出的回合合计活跃时长，重叠部分只计一次">
                   <TextBlock Text="活跃时长" Style="{StaticResource Small}"/>
-                  <TextBlock x:Name="TodayDuration" Text="—" Style="{StaticResource Number}" FontSize="19" Margin="0,4,0,0"/>
+                  <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,4,0,0">
+                    <TextBlock x:Name="TodayDuration" Text="—" Style="{StaticResource Number}" FontSize="19"/>
+                  </Viewbox>
+                </StackPanel>
+                <StackPanel Grid.Column="2" x:Name="FirstTokenPanel" Background="Transparent">
+                  <TextBlock Text="平均首字耗时" Style="{StaticResource Small}" Foreground="#E1C398"/>
+                  <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,3,0,0">
+                    <TextBlock x:Name="TodayFirstToken" Text="—" Style="{StaticResource Number}" FontSize="21" Foreground="#FFD79B"/>
+                  </Viewbox>
                 </StackPanel>
               </Grid>
               <ItemsControl Grid.Row="1" x:Name="DailyChart" AutomationProperties.Name="每小时输出量">
@@ -190,8 +200,8 @@
         <Grid DockPanel.Dock="Top" Margin="18,11,19,11">
           <Grid.ColumnDefinitions>
             <ColumnDefinition Width="32"/><ColumnDefinition Width="1.32*"/><ColumnDefinition Width="1.06*"/>
-            <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="88"/>
-            <ColumnDefinition Width="88"/><ColumnDefinition Width="108"/><ColumnDefinition Width="237"/>
+            <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="80"/>
+            <ColumnDefinition Width="80"/><ColumnDefinition Width="90"/><ColumnDefinition Width="102"/><ColumnDefinition Width="237"/>
           </Grid.ColumnDefinitions>
           <CheckBox x:Name="SelectEvery" Click="SelectAllClick" ToolTip="全选实例"/>
           <TextBlock Grid.Column="1" Text="实例 / 服务" Style="{StaticResource Small}"/>
@@ -204,13 +214,19 @@
               <TextBlock x:Name="SpeedSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="11" Foreground="{StaticResource Accent}" Margin="5,0,0,0"/>
             </StackPanel>
           </Button>
-          <Button Grid.Column="6" Tag="output" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按今日输出排序" ToolTip="按今日输出 token 数排序">
+          <Button Grid.Column="6" Tag="ttft" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按平均首字耗时排序" ToolTip="今日平均首字耗时，点击从快到慢排序，再次点击反向，第三次恢复原顺序">
+            <StackPanel Orientation="Horizontal">
+              <TextBlock Text="首字耗时" Style="{StaticResource Small}" Foreground="#E1C398"/>
+              <TextBlock x:Name="FirstTokenSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="11" Foreground="#E1C398" Margin="5,0,0,0"/>
+            </StackPanel>
+          </Button>
+          <Button Grid.Column="7" Tag="output" Style="{StaticResource Quiet}" Padding="0" HorizontalContentAlignment="Left" Click="SortClick" AutomationProperties.Name="按今日输出排序" ToolTip="按今日输出 token 数排序">
             <StackPanel Orientation="Horizontal">
               <TextBlock Text="今日输出" Style="{StaticResource Small}"/>
               <TextBlock x:Name="OutputSortIcon" Text="&#xE8CB;" Style="{StaticResource Glyph}" FontSize="11" Foreground="{StaticResource Muted}" Margin="5,0,0,0"/>
             </StackPanel>
           </Button>
-          <TextBlock Grid.Column="7" Text="操作" Style="{StaticResource Small}" Margin="5,0,0,0"/>
+          <TextBlock Grid.Column="8" Text="操作" Style="{StaticResource Small}" Margin="5,0,0,0"/>
         </Grid>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <ItemsControl x:Name="Cards">
@@ -221,8 +237,8 @@
                     <Grid Height="76">
                       <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="32"/><ColumnDefinition Width="1.32*"/><ColumnDefinition Width="1.06*"/>
-                        <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="88"/>
-                        <ColumnDefinition Width="88"/><ColumnDefinition Width="108"/><ColumnDefinition Width="237"/>
+                        <ColumnDefinition Width="0.82*"/><ColumnDefinition Width="80"/>
+                        <ColumnDefinition Width="80"/><ColumnDefinition Width="90"/><ColumnDefinition Width="102"/><ColumnDefinition Width="237"/>
                       </Grid.ColumnDefinitions>
                       <CheckBox IsChecked="{Binding Selected, Mode=TwoWay}" Click="SelectOneClick" ToolTip="选择此实例"/>
                       <Grid Grid.Column="1" Margin="0,0,12,0" VerticalAlignment="Center">
@@ -256,7 +272,9 @@
                       </Button>
                       <TextBlock Grid.Column="5" Text="{Binding DailySpeed}" FontSize="16" FontWeight="SemiBold"
                                  Foreground="{StaticResource Accent}" ToolTip="{Binding DailyHint}"/>
-                      <StackPanel Grid.Column="6" VerticalAlignment="Center" Margin="0,0,21,0" ToolTip="{Binding DailyHint}">
+                      <TextBlock Grid.Column="6" Text="{Binding DailyFirstToken}" FontSize="15" FontWeight="SemiBold"
+                                 Foreground="#FFD79B" ToolTip="{Binding FirstTokenHint}"/>
+                      <StackPanel Grid.Column="7" VerticalAlignment="Center" Margin="0,0,16,0" ToolTip="{Binding DailyHint}">
                         <TextBlock Text="{Binding DailyOutput}" FontWeight="SemiBold"/>
                         <ProgressBar Value="{Binding Share, Mode=OneWay}" Minimum="0" Maximum="1" Height="4" Margin="0,7,0,0">
                           <ProgressBar.Template>
@@ -269,7 +287,7 @@
                           </ProgressBar.Template>
                         </ProgressBar>
                       </StackPanel>
-                      <StackPanel Grid.Column="7" Orientation="Horizontal" VerticalAlignment="Center">
+                      <StackPanel Grid.Column="8" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Content="{Binding LaunchLabel}" Tag="{Binding}" AutomationProperties.AutomationId="{Binding Id}" Padding="0" Width="58" Height="32"
                                 Click="LaunchClick" Margin="0,0,6,0" Background="#353049" Foreground="#D6CBFF" BorderBrush="#4B4369"/>
                         <Button Tag="{Binding}" Click="CliClick" AutomationProperties.Name="打开 CLI" AutomationProperties.AutomationId="{Binding Id}" ToolTip="{Binding CliHint}"

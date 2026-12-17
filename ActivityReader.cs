@@ -26,6 +26,8 @@ internal sealed class TurnMeter(string threadId, DateTimeOffset midnight)
     private string? turnId;
     private DailyTurn? current;
     private readonly List<DailyTurn> finished = new();
+    private readonly List<FirstTokenSample> firstTokens = new();
+    public IReadOnlyList<FirstTokenSample> FirstTokens => firstTokens;
     public bool Running { get; private set; }
     public long Output { get; private set; }
     public bool Sampled { get; private set; }
@@ -54,6 +56,9 @@ internal sealed class TurnMeter(string threadId, DateTimeOffset midnight)
                 break;
             case "task_complete":
             case "turn_complete":
+                RecordFirstToken(payload, id, at);
+                if (id == null || turnId == null || id == turnId) Finish(at);
+                break;
             case "turn_aborted":
             case "task_aborted":
             case "turn_failed":
@@ -74,6 +79,18 @@ internal sealed class TurnMeter(string threadId, DateTimeOffset midnight)
                 break;
         }
         LastEvent = at;
+    }
+
+    private void RecordFirstToken(JsonElement payload, string? id, DateTimeOffset at)
+    {
+        // A rotated rollout can have a completion without a start or a token_count.
+        var key = string.IsNullOrWhiteSpace(id) ? current?.Id : $"{threadId}/{id}";
+        if (key == null || at < midnight ||
+            !payload.TryGetProperty("time_to_first_token_ms", out var latency) ||
+            latency.ValueKind != JsonValueKind.Number || !latency.TryGetInt64(out var ms) || ms < 0) return;
+        if (payload.TryGetProperty("duration_ms", out var duration) && duration.ValueKind == JsonValueKind.Number &&
+            duration.TryGetInt64(out var elapsed) && ms > elapsed) return;
+        firstTokens.Add(new FirstTokenSample(key, at, ms));
     }
 
     private void Finish(DateTimeOffset at)
@@ -221,6 +238,7 @@ internal sealed class ActivityReader
             : new HashSet<string?>();
         var rows = new Dictionary<string, ThreadRate>();
         var turns = new List<DailyTurn>();
+        var firstTokens = new List<FirstTokenSample>();
         var unavailable = false;
         foreach (var folder in new[] { "sessions", "archived_sessions" })
         {
@@ -231,7 +249,7 @@ internal sealed class ActivityReader
         }
         return new InstanceActivity(id, rows.Values.ToArray(), unavailable)
         {
-            Today = DailyUsage.ForInstance(turns, currentDay, now)
+            Today = DailyUsage.ForInstance(turns, firstTokens, currentDay, now)
         };
 
         void Collect(FileInfo file, bool live)
@@ -254,6 +272,7 @@ internal sealed class ActivityReader
             var meter = session.Meter;
             var active = live && meter.Running && now - meter.LastEvent <= TimeSpan.FromMinutes(10);
             turns.AddRange(meter.Today(now, active));
+            firstTokens.AddRange(meter.FirstTokens);
             if (!active) return;
             if (now - session.TitleRead > TimeSpan.FromSeconds(20)) ReadMetadata(home, session, now);
             rows[session.Id] = new ThreadRate(session.Id, session.Title, session.Model, session.Cli,

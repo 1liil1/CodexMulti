@@ -36,6 +36,8 @@ public sealed partial class Profile
     private long totalOutput;
     [JsonIgnore] internal DailyUsage Today => activity.Today;
     [JsonIgnore] public string DailySpeed => Today.Speed;
+    [JsonIgnore] public string DailyFirstToken => Today.FirstToken.Average;
+    [JsonIgnore] public string FirstTokenHint => Available ? Today.FirstToken.Hint : "部分本地记录暂时无法读取\n" + Today.FirstToken.Hint;
     [JsonIgnore] public string DailyOutput => Today.Output > 0 ? Today.Tokens : "—";
     [JsonIgnore] public double Share => totalOutput > 0 ? (double)Today.Output / totalOutput : 0;
     [JsonIgnore] public string DailyHint => !Available ? "部分本地记录暂时无法读取" : Today.Output == 0
@@ -98,6 +100,7 @@ public sealed partial class Profile
         }
         foreach (var field in new[] { nameof(Rate), nameof(RateText), nameof(Active), nameof(Listed),
                      nameof(Available), nameof(Detail), nameof(ActivityColor), nameof(Points),
+                     nameof(DailyFirstToken), nameof(FirstTokenHint),
                      nameof(DailySpeed), nameof(DailyOutput), nameof(Share), nameof(DailyHint) })
             Notify(field);
     }

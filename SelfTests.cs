@@ -65,6 +65,49 @@ public static class SelfTests
             }
             return Task.CompletedTask;
         });
+        await Test("First token: completion time, replay, invalid samples, pooled mean and exact reminder", () =>
+        {
+            var a = store.Create("甲首字", "ChatGPT");
+            var b = store.Create("乙首字", "ApiKey");
+            var midnight = new DateTimeOffset(DateTime.Today);
+            var now = midnight.AddHours(1);
+            var thread = Guid.NewGuid().ToString();
+            var meta = JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = thread } }) + "\n";
+            string Event(int sec, string kind, string turn, object? latency = null) =>
+                JsonSerializer.Serialize(new { type = "event_msg", timestamp = midnight.AddSeconds(sec),
+                    payload = new { type = kind, turn_id = turn, time_to_first_token_ms = latency, duration_ms = 9000 } }) + "\n";
+            var live = Path.Combine(a.Home, "sessions", "rollout-ttft.jsonl");
+            var first = Event(2, "task_complete", "first", 750);
+            Store.AtomicWrite(live, meta + Event(-5, "task_complete", "old", 800) + Event(-3, "task_started", "first") +
+                first + Event(3, "turn_aborted", "aborted", 100) + Event(4, "turn_failed", "failed", 100) +
+                Event(5, "task_complete", "null") + Event(6, "turn_complete", "negative", -10) +
+                Event(7, "task_complete", "too-long", 9001) + Event(8, "task_complete", "string", "500") +
+                Event(9, "task_started", "last", 500));
+            Store.AtomicWrite(Path.Combine(a.Home, "archived_sessions", "rollout-replay.jsonl"), meta + first);
+            Store.AtomicWrite(Path.Combine(b.Home, "archived_sessions", "rollout-ttft.jsonl"),
+                meta + Event(10, "turn_complete", "first", 4000));
+            var sources = new[] { (a.Id, a.Home), (b.Id, b.Home) };
+            var reader = new ActivityReader();
+            var snapshot = reader.Poll(sources, now);
+            var usage = snapshot[0].Today;
+            Assert(usage.FirstToken.Samples.Length == 1 && usage.FirstToken.Average == "750 ms" &&
+                usage.Output == 0 && usage.Turns == 0, "Invalid or active turn mixed into first token stats");
+            var item = new Completion(a.Id, thread, "last", "test", midnight.AddSeconds(20));
+            a.ShowActivity(snapshot[0], 0);
+            var pending = new Reminder(a, item);
+            Assert(pending.Label == $"{a.Name}  ·  {pending.Time}", "Used a previous turn's first token for a pending reminder");
+            File.AppendAllText(live, Event(20, "task_complete", "last", 1250));
+            snapshot = reader.Poll(sources, now);
+            var pooled = DailyUsage.Combine(snapshot.Select(s => s.Today)).FirstToken;
+            Assert(pooled.MeanMs == 2000 && pooled.Samples.Length == 3 && pooled.Hint.Contains("中位数 1.25 秒") &&
+                pooled.Hint.Contains("P95 4.00 秒") && pooled.Hint.Contains("最近一轮 1.25 秒"), "Incorrect pooled first token stats");
+            a.ShowActivity(snapshot[0], 0);
+            var updated = new Reminder(a, item);
+            Assert(updated != pending && updated.Label.Contains("首字 1.25 秒") && a.DailyFirstToken == "1.00 秒",
+                "Late first token was not associated with its own reminder");
+            Assert(reader.Poll(sources, now.AddDays(1)).All(s => s.Today.FirstToken.Average == "—"), "Stale first tokens");
+            return Task.CompletedTask;
+        });
         await Test("Daily usage: midnight rollover, batch allocation and active turn", () =>
         {
             var profile = store.Create("跨日", "ChatGPT");

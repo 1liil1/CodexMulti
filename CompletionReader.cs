@@ -10,11 +10,14 @@ namespace CodexMulti;
 internal sealed record Completion(string ProfileId, string ThreadId, string TurnId, string Title, DateTimeOffset Finished);
 internal sealed record Reminder(Profile Instance, Completion Item)
 {
+    // Capture the value so a late rollout append refreshes the existing reminder.
+    private readonly long? firstTokenMs = Instance.Today.FirstToken.Find(Item.ThreadId, Item.TurnId);
     public string Title => Item.Title;
     public string Time => Item.Finished.ToLocalTime().ToString(
         Item.Finished.LocalDateTime.Date == DateTime.Today ? "HH:mm" : "MM/dd HH:mm");
-    public string Label => $"{Instance.Name}  ·  {Time}";
-    public string Hint => $"在 {Instance.Name} 中打开此对话\n{Title}";
+    private string Timing => firstTokenMs is { } ms ? $"  ·  首字 {FirstTokenStats.Format(ms)}" : "";
+    public string Label => $"{Instance.Name}  ·  {Time}{Timing}";
+    public string Hint => $"在 {Instance.Name} 中打开此对话{Timing}\n{Title}";
 }
 
 // Only track local reminders; the desktop owns its own read receipts.

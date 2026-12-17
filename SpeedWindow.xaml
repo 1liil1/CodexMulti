@@ -30,7 +30,9 @@
       <DockPanel x:Name="Body">
         <DockPanel DockPanel.Dock="Bottom" Margin="5,3,0,0">
           <Button DockPanel.Dock="Right" Content="打开管理器" Style="{StaticResource Quiet}" Padding="4,3" Click="ManagerClick" FontSize="11"/>
-          <TextBlock x:Name="Caption" Style="{StaticResource Small}" FontSize="11" ToolTip="顶部显示最近 60 秒速度。今日均速按总输出量和活跃时长计算。"/>
+          <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,0,4,0">
+            <TextBlock x:Name="Caption" Style="{StaticResource Small}" FontSize="11"/>
+          </Viewbox>
         </DockPanel>
         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" x:Name="RowsScroll" MaxHeight="510">
           <StackPanel>
@@ -88,6 +90,10 @@
                       </Button>
                     </DockPanel>
                     <StackPanel x:Name="Threads" Margin="25,0,0,4" Visibility="Collapsed">
+                      <TextBlock Margin="7,0,0,4" Style="{StaticResource Small}" FontSize="11"
+                                 Foreground="#E1C398" ToolTip="{Binding FirstTokenHint}">
+                        <Run Text="今日均速 "/><Run Text="{Binding DailySpeed, Mode=OneWay}"/><Run Text=" tok/s  ·  平均首字 "/><Run Text="{Binding DailyFirstToken, Mode=OneWay}"/>
+                      </TextBlock>
                       <TextBlock x:Name="Idle" Text="{Binding Detail}" Margin="7,0,0,3" Style="{StaticResource Small}"/>
                       <ItemsControl ItemsSource="{Binding Conversations}">
                         <ItemsControl.ItemTemplate>

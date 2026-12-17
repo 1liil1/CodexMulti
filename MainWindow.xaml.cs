@@ -208,7 +208,7 @@ public partial class MainWindow : Window
             TrendArea.Points = area;
             TotalRate.Text = rate.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
             ConversationCount.Text = $"{count} 条执行中";
-            monitor.Refresh(tracking, TotalRate.Text, count, TodayRate.Text);
+            monitor.Refresh(tracking, TotalRate.Text, count, daily);
             monitor.ShowReminders(tracking, completed);
         }
         catch (Exception ex) { Footer.Text = "速度统计暂不可用 " + Secrets.Redact(ex.Message); }
@@ -220,6 +220,8 @@ public partial class MainWindow : Window
         TodayRate.Text = daily.Speed;
         TodayOutput.Text = daily.Tokens;
         TodayDuration.Text = daily.Duration;
+        TodayFirstToken.Text = daily.FirstToken.Average;
+        FirstTokenPanel.ToolTip = daily.FirstToken.Hint;
         TodaySummary.Text = incomplete ? "部分记录暂不可读" : $"{local:MM/dd}   ·   {daily.Turns} 轮有输出";
         var peak = daily.Hourly.Max();
         foreach (var hour in hours) hour.Update(daily.Hourly[hour.Hour], peak, local.Hour);
@@ -228,10 +230,12 @@ public partial class MainWindow : Window
     private void SortClick(object sender, RoutedEventArgs e)
     {
         var metric = (string)((Button)sender).Tag;
-        if (sortMetric != metric) { sortMetric = metric; ascending = false; }
-        else if (!ascending) ascending = true;
+        bool fastestFirst = metric == "ttft";
+        if (sortMetric != metric) { sortMetric = metric; ascending = fastestFirst; }
+        else if (ascending == fastestFirst) ascending = !ascending;
         else sortMetric = null;
         SpeedSortIcon.Text = SortGlyph("speed");
+        FirstTokenSortIcon.Text = SortGlyph("ttft");
         OutputSortIcon.Text = SortGlyph("output");
         ApplySort();
     }
@@ -240,9 +244,15 @@ public partial class MainWindow : Window
 
     private void ApplySort()
     {
-        double Metric(Profile row) => sortMetric == "output" ? row.Today.Output : row.Today.Rate;
+        double? Metric(Profile row) => sortMetric switch
+        {
+            "ttft" => row.Today.FirstToken.MeanMs,
+            _ when row.Today.Output == 0 => null,
+            "output" => row.Today.Output,
+            _ => row.Today.Rate
+        };
         var order = sortMetric == null ? profiles :
-            profiles.OrderBy(p => p.Today.Output == 0).ThenBy(p => ascending ? Metric(p) : -Metric(p)).ToArray();
+            profiles.OrderBy(p => Metric(p) == null).ThenBy(p => ascending ? Metric(p) : -Metric(p)).ToArray();
         if (Cards.ItemsSource is not Profile[] current || !current.SequenceEqual(order)) Cards.ItemsSource = order;
     }
     private void SelectAllClick(object sender, RoutedEventArgs e)
@@ -317,7 +327,7 @@ public partial class MainWindow : Window
         SelectEvery.IsChecked = profiles.Length > 0 && profiles.All(p => p.Selected);
         MigrationBanner.Visibility = profiles.Any(p => p.PendingMigration) ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatuses();
-        monitor.Refresh(profiles, TotalRate.Text, profiles.Sum(p => p.Count), TodayRate.Text);
+        monitor.Refresh(profiles, TotalRate.Text, profiles.Sum(p => p.Count), DailyUsage.Combine(profiles.Select(p => p.Today)));
     }
     private static Profile Target(object sender) => (Profile)((FrameworkElement)sender).Tag;
     private async Task Guard(Func<Task> action, Profile? p = null)
