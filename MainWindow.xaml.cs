@@ -45,6 +45,7 @@ public partial class MainWindow : Window
         VersionLabel.Text = "v" + typeof(MainWindow).Assembly.GetName().Version?.ToString(3);
         Height=Math.Min(Height,SystemParameters.WorkArea.Height-40);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width - 30);
+        SizeChanged += (_, _) => SetMetricWidths();
         monitor = new SpeedWindow(this, store);
         using var image = Application.GetResourceStream(new Uri("Assets/CodexMulti.ico", UriKind.Relative)).Stream;
         tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(image, 32, 32), Text = "Codex 多开管理器", Visible = true };
@@ -62,7 +63,12 @@ public partial class MainWindow : Window
         if (!smoke) store.Save();
         Loaded += async (_, _) =>
         {
-            if (!smoke) SetMonitor(store.Data.MonitorVisible, false);
+            if (!smoke)
+            {
+                SetMonitor(store.Data.MonitorVisible, false);
+                quotaReady = true;
+                PollQuotas();
+            }
             await SampleAsync();
             timer.Start();
             if (!smoke && !exiting)
@@ -79,6 +85,8 @@ public partial class MainWindow : Window
     {
         if (updateWindow?.InProgress == true && !updateWindow.HandedOff) { updateWindow.Activate(); return; }
         exiting = true;
+        quotaShutdown.Cancel();
+        quotaClient.Dispose();
         timer.Stop();
         updateTimer.Stop();
         var icon = tray.Icon;
@@ -183,6 +191,7 @@ public partial class MainWindow : Window
         sampling = true;
         try
         {
+            PollQuotas();
             UpdateStatuses();
             var tracking = profiles;
             var running = tracking.Where(p => p.Running).Select(p => p.Id).ToHashSet();
@@ -322,6 +331,7 @@ public partial class MainWindow : Window
     private void RefreshCards()
     {
         profiles = store.Data.Profiles.Where(p => !p.Archived).OrderBy(p => p.PendingMigration).ToArray();
+        PollQuotas();
         Cards.ItemsSource = null;
         ApplySort();
         SelectEvery.IsChecked = profiles.Length > 0 && profiles.All(p => p.Selected);
@@ -395,7 +405,7 @@ public partial class MainWindow : Window
     private void NewClick(object sender, RoutedEventArgs e) { if(busy) return; var p = store.Create("", "ApiKey"); if (new EditorWindow(p, false) { Owner = this }.ShowDialog() == true) { store.Data.Profiles.Add(p); store.Save(); RefreshCards(); } }
     private void EditClick(object sender, RoutedEventArgs e)
     {
-        var p = Target(sender); if (new EditorWindow(p, true) { Owner = this }.ShowDialog() == true) { store.Save(); RefreshCards(); Footer.Text = "配置已保存，运行中的实例在下次启动时应用。"; }
+        var p = Target(sender); if (new EditorWindow(p, true) { Owner = this }.ShowDialog() == true) { store.Save(); RefreshCards(); Footer.Text = "配置已保存。额度设置立即生效，连接和模型设置在下次启动时应用。"; }
     }
     private void CopyClick(object sender, RoutedEventArgs e)
     {

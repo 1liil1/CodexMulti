@@ -194,7 +194,25 @@ public sealed class ModelCatalog : IDisposable
 internal sealed record NativeModel(string Id,bool Hidden);
 internal static class NativeModels
 {
-    public static async Task<List<NativeModel>> List(Profile p,string executable,string? catalogOverride=null)
+    public static Task<List<NativeModel>> List(Profile p,string executable,string? catalogOverride=null)
+        => Query(p, executable, async rpc =>
+        {
+            var result=new List<NativeModel>();string? cursor=null;var id=2;
+            do
+            {
+                var response=await rpc(id++,"model/list",new JsonObject{["includeHidden"]=true,["limit"]=100,["cursor"]=cursor});
+                if(response["data"] is JsonArray data)foreach(var m in data.OfType<JsonObject>())result.Add(new(m["model"]?.GetValue<string>() ?? m["id"]!.GetValue<string>(),m["hidden"]?.GetValue<bool>() ?? false));
+                cursor=response["nextCursor"]?.GetValue<string>();
+            }while(cursor!=null && id<30);
+            return result;
+        }, catalogOverride);
+
+    public static Task<JsonObject> RateLimits(Profile p, string executable, CancellationToken token)
+        => Query(p, executable, rpc => rpc(2, "account/rateLimits/read", new JsonObject()), null, token);
+
+    private delegate Task<JsonObject> Request(int id, string method, JsonObject parameters);
+    private static async Task<T> Query<T>(Profile p, string executable,
+        Func<Request,Task<T>> query, string? catalogOverride, CancellationToken token = default)
     {
         var info=Launcher.BuildStartInfo(p,executable);info.ArgumentList.Clear();
         foreach(var arg in new[]{"app-server","--listen","stdio://"})info.ArgumentList.Add(arg);
@@ -203,7 +221,8 @@ internal static class NativeModels
         info.StandardInputEncoding=new UTF8Encoding(false);info.StandardOutputEncoding=new UTF8Encoding(false);info.StandardErrorEncoding=new UTF8Encoding(false);
         using var process=Process.Start(info) ?? throw new InvalidOperationException("无法启动模型查询进程。");
         var stderr=process.StandardError.BaseStream.CopyToAsync(Stream.Null);
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(40));
         async Task<JsonObject> Rpc(int id,string method,JsonObject parameters)
         {
             await process.StandardInput.WriteLineAsync(new JsonObject{["id"]=id,["method"]=method,["params"]=parameters}.ToJsonString());await process.StandardInput.FlushAsync();
@@ -220,16 +239,9 @@ internal static class NativeModels
         {
             await Rpc(1,"initialize",new JsonObject{["clientInfo"]=new JsonObject{["name"]="codex_multi_models",["version"]="1.1.0"}});
             await process.StandardInput.WriteLineAsync("{\"method\":\"initialized\"}");await process.StandardInput.FlushAsync();
-            var result=new List<NativeModel>();string? cursor=null;var id=2;
-            do
-            {
-                var response=await Rpc(id++,"model/list",new JsonObject{["includeHidden"]=true,["limit"]=100,["cursor"]=cursor});
-                if(response["data"] is JsonArray data)foreach(var m in data.OfType<JsonObject>())result.Add(new(m["model"]?.GetValue<string>() ?? m["id"]!.GetValue<string>(),m["hidden"]?.GetValue<bool>() ?? false));
-                cursor=response["nextCursor"]?.GetValue<string>();
-            }while(cursor!=null && id<30);
-            return result;
+            return await query(Rpc);
         }
-        catch(OperationCanceledException){throw new InvalidOperationException("模型查询超时，原列表已保留。");}
+        catch(OperationCanceledException) when(!token.IsCancellationRequested){throw new InvalidOperationException("模型查询超时，原列表已保留。");}
         finally
         {
             try{process.StandardInput.Close();if(!process.WaitForExit(1500))process.Kill(true);}catch(InvalidOperationException){}

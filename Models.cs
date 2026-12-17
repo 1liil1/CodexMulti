@@ -16,6 +16,8 @@ public sealed partial class Profile : INotifyPropertyChanged
     public string UserData { get; set; } = "";
     public string LocalData { get; set; } = "";
     public string BaseUrl { get; set; } = "";
+    public bool QueryApiQuota { get; set; }
+    public decimal? WeeklyLimitUsd { get; set; }
     public string Model { get; set; } = "";
     public string Effort { get; set; } = "high";
     public string ProviderId { get; set; } = "company";

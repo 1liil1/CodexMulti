@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
@@ -12,7 +13,7 @@ public sealed class EditorWindow : Window
     public EditorWindow(Profile target, bool editing)
     {
         Style = (Style)FindResource(typeof(Window));
-        Title = editing ? "编辑实例" : "新建实例"; Width = 590; Height = 760; MinHeight = 600; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Title = editing ? "编辑实例" : "新建实例"; Width = 590; Height = Math.Min(910, SystemParameters.WorkArea.Height - 40); MinHeight = 580; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var outer = new DockPanel { Margin = new Thickness(28) }; Content = outer;
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right }; DockPanel.SetDock(buttons, Dock.Bottom); outer.Children.Add(buttons);
         var save = new Button { Content = "保存实例", Style = (Style)FindResource("Primary"), MinWidth = 110 };
@@ -30,6 +31,26 @@ public sealed class EditorWindow : Window
         var url = ApiField("服务地址（Base URL）", target.BaseUrl);
         api.Children.Add(new TextBlock { Text = "API Key" + (target.ProtectedKey.Length > 0 ? " · 留空保留现有 " + target.KeyLabel : "") }); var key = new PasswordBox(); api.Children.Add(key);
         api.Children.Add(new TextBlock { Text = "协议：OpenAI Responses", Foreground = (Brush)FindResource("Muted"), Margin = new Thickness(0,0,0,14) });
+        var usage = new CheckBox { Content = "查询额度和钱包余额（每 5 分钟）", IsChecked = target.QueryApiQuota };
+        var options = new StackPanel();
+        options.Children.Add(usage);
+        options.Children.Add(new TextBlock { Text = "使用该实例的 Key 查询同一服务的 /v1/usage。建议使用可信的 HTTPS 地址。", TextWrapping = TextWrapping.Wrap,
+            Style = (Style)FindResource("Small"), Margin = new Thickness(0,6,0,12) });
+        options.Children.Add(new TextBlock { Text = "自定义周上限（USD，可选）" });
+        var weekly = new TextBox { Text = target.WeeklyLimitUsd?.ToString(CultureInfo.InvariantCulture) ?? "", Margin = new Thickness(0,5,0,6) };
+        System.Windows.Automation.AutomationProperties.SetAutomationId(weekly, "WeeklyLimitUsd");
+        options.Children.Add(weekly);
+        options.Children.Add(new TextBlock { Text = "优先使用服务端周配额。未返回时按本机周一零点起的 Key 消费估算，留空不估算。",
+            Style = (Style)FindResource("Small"), TextWrapping = TextWrapping.Wrap });
+        api.Children.Add(new Border { Child = options, Background = (Brush)FindResource("Panel"),
+            CornerRadius = new CornerRadius(9), Padding = new Thickness(14), Margin = new Thickness(0,0,0,14) });
+        weekly.TextChanged += (_, _) => { if (!string.IsNullOrWhiteSpace(weekly.Text)) usage.IsChecked = true; };
+        url.TextChanged += (_, _) =>
+        {
+            if (url.Text.Trim().TrimEnd('/') == target.BaseUrl.TrimEnd('/')) return;
+            usage.IsChecked = false;
+            weekly.Clear();
+        };
         stack.Children.Add(new TextBlock { Text="模型（刷新后可直接选择，也可手动输入）" });
         var model=new ComboBox{IsEditable=true,ItemsSource=ModelCatalog.Choices(target),Text=target.Model,Padding=new Thickness(8),Margin=new Thickness(0,4,0,15)};
         System.Windows.Automation.AutomationProperties.SetAutomationId(model,"ModelChoices");stack.Children.Add(model);
@@ -65,6 +86,11 @@ public sealed class EditorWindow : Window
             {
                 var copy = new Profile { Name = name.Text.Trim(), AuthKind = kind.SelectedIndex == 1 ? "ChatGPT" : "ApiKey", BaseUrl = url.Text.Trim(), Model = model.Text.Trim(), Effort = Convert.ToString(effort.SelectedItem) ?? "high" };
                 var plaintext = key.Password.Length == 0 ? Secrets.Unprotect(target.ProtectedKey) : key.Password.Trim(); Config.Validate(copy, plaintext);
+                var enabled = copy.AuthKind == "ApiKey" && usage.IsChecked == true;
+                if (enabled) _ = QuotaClient.Endpoint(copy.BaseUrl);
+                var cap = copy.AuthKind == "ApiKey" ? QuotaParser.ParseLimit(weekly.Text) : null;
+                target.QueryApiQuota = enabled;
+                target.WeeklyLimitUsd = cap;
                 target.Name = copy.Name; target.AuthKind = copy.AuthKind; target.BaseUrl = copy.BaseUrl; target.Model = copy.Model; target.Effort = copy.Effort; target.Color = selectedColor;
                 if (target.AuthKind == "ApiKey" && key.Password.Length > 0) target.ProtectedKey = Secrets.Protect(plaintext);
                 if (target.AuthKind == "ChatGPT") { target.ProtectedKey=""; target.ProtectedProviderConfig=""; target.BaseUrl=""; }

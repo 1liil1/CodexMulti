@@ -46,6 +46,11 @@ public static class Imports
         var p = createCopy ? null : store.Data.Profiles.FirstOrDefault(p => p.SourceProviderId == item.Id && !p.Archived);
         var fresh = p == null; p ??= store.Create(item.Name, item.AuthKind);
         if (!fresh && p.AuthKind != item.AuthKind) throw new InvalidOperationException("供应商的登录类型已变化，请创建新实例。");
+        if (p.BaseUrl.TrimEnd('/') != item.BaseUrl.TrimEnd('/'))
+        {
+            p.QueryApiQuota = false;
+            p.WeeklyLimitUsd = null;
+        }
         p.Name = item.Name; p.BaseUrl = item.BaseUrl; p.Model = item.Model; p.Effort = item.Effort; p.ProviderId = item.ProviderId;
         p.ProtectedKey = Secrets.Protect(item.Key); p.ProtectedProviderConfig = Secrets.Protect(item.Config); p.SourceProviderId = item.Id;
         Config.Validate(p, item.Key);

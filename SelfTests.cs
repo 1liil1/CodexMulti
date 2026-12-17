@@ -19,6 +19,9 @@ public static class SelfTests
         async Task Test(string name, Func<Task> test) { try { await test(); results.Add("PASS " + name); } catch (Exception ex) { results.Add("FAIL " + name + ": " + Secrets.Redact(ex.ToString())); } }
         var store = new Store(root); store.Load(false);
         await Test("Stable releases, GitHub fallback, checksum and extraction boundaries", () => UpdateTests.Run(root));
+        await Test("Quota: wallet, optional cap, different weeks and manual override", QuotaTests.Wallet);
+        await Test("Quota: personal, native subscription, key limits and stale data", QuotaTests.Limits);
+        await Test("Quota: isolated requests, opt-in, unsupported responses and redirects", QuotaTests.Network);
         await Test("Daily usage: simultaneous work, idle gaps, duplicate events, archived and stopped instances", () =>
         {
             var first = store.Create("甲", "ChatGPT");

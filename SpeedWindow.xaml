@@ -78,14 +78,34 @@
                             <ColumnDefinition Width="14"/><ColumnDefinition Width="*"/><ColumnDefinition Width="61"/><ColumnDefinition Width="65"/>
                           </Grid.ColumnDefinitions>
                           <Ellipse Fill="{Binding Color}" Width="7" Height="7" HorizontalAlignment="Left"/>
-                          <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold"/>
+                          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Name}" FontWeight="SemiBold"/>
+                            <Viewbox Margin="0,2,0,0" HorizontalAlignment="Left" StretchDirection="DownOnly"
+                                     ToolTip="{Binding Quota.Hint}" Visibility="{Binding Quota.Show, Converter={StaticResource Visible}}">
+                              <ItemsControl ItemsSource="{Binding Quota.Compact}">
+                                <ItemsControl.ItemsPanel>
+                                  <ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                  <DataTemplate>
+                                    <TextBlock Margin="0,0,9,0" Text="{Binding Text}" FontSize="11" Foreground="{Binding Color}"/>
+                                  </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                              </ItemsControl>
+                            </Viewbox>
+                          </StackPanel>
                           <Viewbox Grid.Column="2" Stretch="Fill" Margin="5,1,0,1">
                             <Canvas Width="84" Height="24" ClipToBounds="True">
                               <Path Data="M0,22 H84" Stroke="#555D6F" StrokeThickness="1"/>
                               <Polyline Points="{Binding Points}" StrokeThickness="2" StrokeLineJoin="Round" Stroke="{StaticResource Green}"/>
                             </Canvas>
                           </Viewbox>
-                          <TextBlock Grid.Column="3" x:Name="Rate" Text="{Binding RateText}" HorizontalAlignment="Right" FontSize="15" FontWeight="SemiBold" Foreground="#A0A7B7"/>
+                          <StackPanel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <TextBlock x:Name="Rate" Text="{Binding RateText}" HorizontalAlignment="Right" FontSize="15" FontWeight="SemiBold" Foreground="#A0A7B7"/>
+                            <TextBlock Text="{Binding Quota.Short}" Foreground="{Binding Quota.Accent}" ToolTip="{Binding Quota.Hint}"
+                                       FontSize="11" FontWeight="SemiBold" HorizontalAlignment="Right"
+                                       Visibility="{Binding Quota.Show, Converter={StaticResource Visible}}"/>
+                          </StackPanel>
                         </Grid>
                       </Button>
                     </DockPanel>
