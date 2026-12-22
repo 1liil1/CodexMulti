@@ -1,0 +1,26 @@
+<Window x:Class="CodexMulti.DesktopUpdateWindow" x:ClassModifier="internal"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Style="{StaticResource {x:Type Window}}" Title="Codex 客户端与插件" Icon="Assets/CodexMulti.ico"
+ Width="700" Height="600" MinWidth="650" MinHeight="445" WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+ <Grid Margin="24">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <DockPanel><Button DockPanel.Dock="Right" x:Name="Check" Content="重新检查" Click="CheckClick"/>
+   <Button DockPanel.Dock="Right" x:Name="Pick" Content="选择程序…" Click="PickClick" Margin="0,0,8,0" ToolTip="选择 Codex 桌面程序或指向该程序的快捷方式"/>
+   <Button DockPanel.Dock="Right" x:Name="Auto" Content="恢复自动" Click="AutoClick" Margin="0,0,6,0" Style="{StaticResource Quiet}"/>
+   <StackPanel><TextBlock Text="Codex 客户端" FontSize="21" FontWeight="SemiBold"/><TextBlock x:Name="Versions" Style="{StaticResource Small}" Margin="0,5,0,0"/></StackPanel>
+  </DockPanel>
+  <TextBlock Grid.Row="1" Text="实例与配套插件" FontWeight="SemiBold" Margin="0,20,0,8"/>
+  <Border Grid.Row="2" Background="{StaticResource Panel}" CornerRadius="10" Padding="15,10">
+   <ScrollViewer VerticalScrollBarVisibility="Auto"><TextBlock x:Name="Details" TextWrapping="Wrap" LineHeight="22"/></ScrollViewer>
+  </Border>
+  <StackPanel Grid.Row="3" Margin="0,15,0,10">
+    <ProgressBar x:Name="Bar" Height="4" Maximum="100" Visibility="Collapsed"/>
+    <TextBlock x:Name="Status" TextWrapping="Wrap" Margin="0,8,0,0"/>
+  </StackPanel>
+  <DockPanel Grid.Row="4"><StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+    <Button x:Name="Cancel" Content="取消下载" Visibility="Collapsed" Click="CancelClick" Margin="0,0,8,0"/>
+    <Button x:Name="Sync" Content="同步已装版插件" IsEnabled="False" Click="SyncClick" Margin="0,0,8,0"/>
+    <Button x:Name="Action" Content="下载安装包" IsEnabled="False" Style="{StaticResource Primary}" Click="ActionClick"/>
+  </StackPanel><CheckBox x:Name="Badges" Content="标题栏显示实例名和网站" Click="BadgeClick"/></DockPanel>
+ </Grid>
+</Window>

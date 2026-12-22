@@ -97,7 +97,8 @@
                           <Viewbox Grid.Column="2" Stretch="Fill" Margin="5,1,0,1">
                             <Canvas Width="84" Height="24" ClipToBounds="True">
                               <Path Data="M0,22 H84" Stroke="#555D6F" StrokeThickness="1"/>
-                              <Polyline Points="{Binding Points}" StrokeThickness="2" StrokeLineJoin="Round" Stroke="{StaticResource Green}"/>
+                              <Polyline Points="{Binding Points}" StrokeThickness="2" StrokeLineJoin="Round" Stroke="{StaticResource Green}"
+                                        ToolTip="最近 31 次实时输出速度"/>
                             </Canvas>
                           </Viewbox>
                           <StackPanel Grid.Column="3" VerticalAlignment="Center" HorizontalAlignment="Right">
@@ -113,6 +114,7 @@
                       <TextBlock Margin="7,0,0,4" Style="{StaticResource Small}" FontSize="11"
                                  Foreground="#E1C398" ToolTip="{Binding FirstTokenHint}">
                         <Run Text="今日均速 "/><Run Text="{Binding DailySpeed, Mode=OneWay}"/><Run Text=" tok/s  ·  平均首字 "/><Run Text="{Binding DailyFirstToken, Mode=OneWay}"/>
+                        <Run Text="  ·  总 token "/><Run Text="{Binding DailyTotalTokens, Mode=OneWay}"/>
                       </TextBlock>
                       <TextBlock x:Name="Idle" Text="{Binding Detail}" Margin="7,0,0,3" Style="{StaticResource Small}"/>
                       <ItemsControl ItemsSource="{Binding Conversations}">

@@ -6,6 +6,7 @@
       </ResourceDictionary.MergedDictionaries>
     <Style TargetType="TextBox"><Setter Property="Background" Value="#14161D"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="Padding" Value="10,8"/><Setter Property="Margin" Value="0,4,0,12"/><Setter Property="CaretBrush" Value="White"/></Style>
     <Style TargetType="PasswordBox"><Setter Property="Background" Value="#14161D"/><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="Padding" Value="10,8"/><Setter Property="Margin" Value="0,4,0,12"/></Style>
+    <ItemsPanelTemplate x:Key="ModelListPanel"><VirtualizingStackPanel/></ItemsPanelTemplate>
     <Style TargetType="ComboBox">
       <Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Background" Value="#14161D"/><Setter Property="BorderBrush" Value="{StaticResource Line}"/>
       <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
@@ -17,10 +18,22 @@
           <TextBox x:Name="PART_EditableTextBox" Style="{x:Null}" Visibility="Collapsed" IsReadOnly="{TemplateBinding IsReadOnly}" Background="Transparent" Foreground="{TemplateBinding Foreground}" CaretBrush="White" BorderThickness="0" Margin="10,8,30,8" VerticalContentAlignment="Center"/>
           <TextBlock Text="⌄" HorizontalAlignment="Right" Margin="0,0,12,0" IsHitTestVisible="False"/>
           <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False">
-            <Border Background="#242631" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="5" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"><ScrollViewer MaxHeight="280"><ItemsPresenter/></ScrollViewer></Border>
+            <Border Background="#242631" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="5" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
+              <Grid>
+                <ScrollViewer MaxHeight="280" CanContentScroll="True"><ItemsPresenter/></ScrollViewer>
+                <TextBlock x:Name="EmptyChoices" Visibility="Collapsed" Text="{TemplateBinding Tag}"
+                           Margin="12,10" Style="{StaticResource Small}" IsHitTestVisible="False"/>
+              </Grid>
+            </Border>
           </Popup>
         </Grid>
-        <ControlTemplate.Triggers><Trigger Property="IsEditable" Value="True"><Setter TargetName="SelectedContent" Property="Visibility" Value="Collapsed"/><Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/></Trigger></ControlTemplate.Triggers>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsEditable" Value="True">
+            <Setter TargetName="SelectedContent" Property="Visibility" Value="Collapsed"/>
+            <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+          </Trigger>
+          <Trigger Property="HasItems" Value="False"><Setter TargetName="EmptyChoices" Property="Visibility" Value="Visible"/></Trigger>
+        </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style TargetType="ComboBoxItem"><Setter Property="Foreground" Value="{StaticResource Text}"/><Setter Property="Padding" Value="10,8"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBoxItem"><Border x:Name="Row" Padding="{TemplateBinding Padding}" Background="Transparent"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="#4A4168"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>

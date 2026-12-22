@@ -41,17 +41,8 @@ public sealed class Launcher
         info.ArgumentList.Add("--user-data-dir=" + p.UserData);
         return info;
     }
-    public static string FindGui()
-    {
-        // Query registered package first: an old running binary may no longer be activatable after Store updates.
-        var ps = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell/v1.0/powershell.exe")) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-        ps.ArgumentList.Add("-NoProfile"); ps.ArgumentList.Add("-Command");
-        ps.ArgumentList.Add("[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-AppxPackage OpenAI.Codex | Sort-Object Version -Descending | ForEach-Object { Join-Path $_.InstallLocation 'app/ChatGPT.exe' }");
-        using var proc = Process.Start(ps)!; var output = proc.StandardOutput.ReadToEnd(); proc.WaitForExit(15000);
-        foreach (var path in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()))
-            if (File.Exists(path) && File.Exists(Path.Combine(Path.GetDirectoryName(path)!, "resources/app.asar"))) return path;
-        throw new InvalidOperationException("未找到完整的官方 Codex 安装包，请先安装或修复 Codex。");
-    }
+    public static string FindGui() => DesktopDiscovery.Find(null);
+    internal static string FindGui(Store store) => DesktopDiscovery.Find(store.Data.DesktopPath);
     public static void VerifyCompatibility(string gui)
     {
         var bytes = File.ReadAllBytes(Path.Combine(Path.GetDirectoryName(gui)!, "resources/app.asar"));
@@ -245,7 +236,7 @@ public sealed class Launcher
                     {
                         // Deliver the URI through this profile's Electron single-instance lock.
                         var target = p.Process!.GuiPath;
-                        if (!File.Exists(target)) target = FindGui();
+                        if (!File.Exists(target)) target = FindGui(store);
                         using var relay = Process.Start(ThreadStartInfo(p, target, threadId.Value))
                             ?? throw new InvalidOperationException("无法将对话链接发送到该实例。");
                         if (!relay.WaitForExit(9000) || relay.ExitCode != 0)
@@ -254,10 +245,19 @@ public sealed class Launcher
                     Activate(existing.Id);
                     return p.Process!;
                 }
-                var gui = FindGui(); VerifyCompatibility(gui);
+                var gui = FindGui(store); VerifyCompatibility(gui);
                 using var terminal = LiveCli(p);
                 if (terminal == null) PrepareProfile(p);
                 var start = threadId.HasValue ? ThreadStartInfo(p, gui, threadId.Value) : BuildStartInfo(p, gui);
+                try
+                {
+                    DesktopPlugins.PrepareStart(start, p, gui);
+                    DesktopPlugins.Stage(p, gui);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+                {
+                    store.Log(p, "启动时同步插件遇到问题，可在「客户端与插件」重试。" + ex.Message);
+                }
                 using var process = Process.Start(start) ?? throw new InvalidOperationException("Windows 没有返回启动进程。");
                 var r = Record(process, gui);
                 if (process.WaitForExit(1800)) throw new InvalidOperationException("Codex 提前退出，退出码 " + process.ExitCode + "。请查看实例日志，数据和登录均已保留。");

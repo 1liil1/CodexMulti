@@ -56,6 +56,8 @@ public sealed class ProcessRecord
 
 public sealed class Registry
 {
+    public string? DesktopPath { get; set; }
+    public bool ShowInstanceBadges { get; set; } = true;
     public HashSet<string> HiddenMetrics { get; set; } = ["speed", "output"];
     public bool MonitorVisible { get; set; } = true;
     public bool MonitorPinned { get; set; } = true;

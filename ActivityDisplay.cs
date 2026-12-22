@@ -37,12 +37,17 @@ public sealed partial class Profile
     [JsonIgnore] internal DailyUsage Today => activity.Today;
     [JsonIgnore] public string DailySpeed => Today.Speed;
     [JsonIgnore] public string DailyFirstToken => Today.FirstToken.Average;
+    [JsonIgnore] public string DailyTotalTokens => Today.Total;
+    [JsonIgnore] public PointCollection FirstTokenPoints =>
+        Graph.Points(Today.FirstToken.Samples.OrderBy(sample => sample.Finished).Select(sample => sample.Milliseconds / 1000.0), 74, 18, 12);
     [JsonIgnore] public string FirstTokenHint => Available ? Today.FirstToken.Hint : "部分本地记录暂时无法读取\n" + Today.FirstToken.Hint;
     [JsonIgnore] public string DailyOutput => Today.Output > 0 ? Today.Tokens : "—";
     [JsonIgnore] public double Share => totalOutput > 0 ? (double)Today.Output / totalOutput : 0;
     [JsonIgnore] public string DailyHint => !Available ? "部分本地记录暂时无法读取" : Today.Output == 0
         ? "今天暂无输出记录"
-        : $"今日输出 {Today.Tokens} token，占总输出的 {Share:P1}\n活跃 {Today.Duration}，共 {Today.Turns} 轮有输出";
+        : $"今日输出 {Today.Tokens} token，占总输出的 {Share:P1}\n" +
+          $"输入 {Today.InputTokens:N0} · 输出 {Today.Output:N0} · 总 token {Today.Total:N0}\n" +
+          $"活跃 {Today.Duration}，共 {Today.Turns} 轮有输出";
     private readonly Queue<double> trend = new();
     [JsonIgnore] public bool DesktopRunning { get; private set; }
     [JsonIgnore] public bool CliRunning { get; private set; }
@@ -101,7 +106,7 @@ public sealed partial class Profile
         foreach (var field in new[] { nameof(Rate), nameof(RateText), nameof(Active), nameof(Listed),
                      nameof(Available), nameof(Detail), nameof(ActivityColor), nameof(Points),
                      nameof(DailyFirstToken), nameof(FirstTokenHint),
-                     nameof(DailySpeed), nameof(DailyOutput), nameof(Share), nameof(DailyHint) })
+                     nameof(DailyTotalTokens), nameof(FirstTokenPoints), nameof(DailySpeed), nameof(DailyOutput), nameof(Share), nameof(DailyHint) })
             Notify(field);
     }
 }
@@ -129,13 +134,15 @@ public sealed class ThreadDisplay(Profile profile, string id) : System.Component
 
 internal static class Graph
 {
-    internal static PointCollection Points(IEnumerable<double> source, double width, double height)
+    internal static PointCollection Points(IEnumerable<double> source, double width, double height, int slots = 31)
     {
-        var values = source.ToArray();
+        var values = source.TakeLast(Math.Max(1, slots)).ToArray();
         var top = Math.Max(1, values.DefaultIfEmpty().Max() * 1.12);
         var result = new PointCollection();
+        var count = Math.Max(1, slots);
         for (var i = 0; i < values.Length; i++)
-            result.Add(new Point(width * (31 - values.Length + i) / 30, height - 1 - values[i] / top * (height - 2)));
+            result.Add(new Point(values.Length == 1 ? width / 2 : width * (count - values.Length + i) / Math.Max(1, count - 1),
+                height - 1 - values[i] / top * (height - 2)));
         return result;
     }
 }

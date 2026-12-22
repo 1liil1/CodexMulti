@@ -19,6 +19,9 @@ public partial class MainWindow : Window
 {
     private readonly Store store;
     private readonly Launcher launcher;
+    private readonly Dictionary<string, InstanceTitleBadge> titleBadges = new();
+    private readonly DispatcherTimer badgeTimer = new() { Interval = TimeSpan.FromMilliseconds(120) };
+    private DesktopUpdateWindow? desktopUpdate;
     private readonly Forms.NotifyIcon tray;
     private readonly DispatcherTimer timer;
     private readonly DispatcherTimer updateTimer = new() { Interval = TimeSpan.FromHours(6) };
@@ -52,6 +55,7 @@ public partial class MainWindow : Window
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("打开管理器", null, (_, _) => Dispatcher.Invoke(Reveal));
         menu.Items.Add("检查更新", null, (_, _) => Dispatcher.Invoke(ShowUpdates));
+        menu.Items.Add("Codex 客户端与插件", null, (_, _) => Dispatcher.Invoke(ShowDesktopUpdate));
         menu.Items.Add("显示 / 隐藏速度悬浮窗", null, (_, _) => Dispatcher.Invoke(() => SetMonitor(!monitor.IsVisible)));
         menu.Items.Add("退出管理器（保留 Codex 窗口）", null, (_, _) => Dispatcher.Invoke(ExitManager));
         tray.ContextMenuStrip = menu; tray.DoubleClick += (_, _) => Dispatcher.Invoke(Reveal);
@@ -67,6 +71,12 @@ public partial class MainWindow : Window
             {
                 SetMonitor(store.Data.MonitorVisible, false);
                 quotaReady = true;
+                badgeTimer.Tick += (_, _) =>
+                {
+                    foreach (var badge in titleBadges.Values)
+                        if (store.Data.ShowInstanceBadges) badge.Track(); else badge.Hide();
+                };
+                badgeTimer.Start();
                 PollQuotas();
             }
             await SampleAsync();
@@ -83,11 +93,15 @@ public partial class MainWindow : Window
     private void ClosingWindow(object? sender, CancelEventArgs e) { if (!exiting) { e.Cancel = true; Hide(); } }
     public void ExitManager()
     {
+        if (desktopUpdate?.Working == true) { desktopUpdate.Activate(); return; }
         if (updateWindow?.InProgress == true && !updateWindow.HandedOff) { updateWindow.Activate(); return; }
         exiting = true;
         quotaShutdown.Cancel();
         quotaClient.Dispose();
         timer.Stop();
+        badgeTimer.Stop();
+        foreach (var badge in titleBadges.Values) badge.Close();
+        titleBadges.Clear();
         updateTimer.Stop();
         var icon = tray.Icon;
         tray.Dispose();
@@ -96,6 +110,36 @@ public partial class MainWindow : Window
     }
 
     private void UpdateClick(object sender, RoutedEventArgs e) => ShowUpdates();
+    private void DesktopUpdateClick(object sender, RoutedEventArgs e) => ShowDesktopUpdate();
+    private void ShowDesktopUpdate()
+    {
+        if (desktopUpdate != null) { desktopUpdate.Activate(); return; }
+        if (busy) return;
+        Reveal();
+        desktopUpdate = new DesktopUpdateWindow(store) { Owner = this };
+        try { desktopUpdate.ShowDialog(); }
+        finally { desktopUpdate = null; }
+    }
+
+    private void SyncTitleBadge(Profile p, Process? process)
+    {
+        var target = store.Data.ShowInstanceBadges && quotaReady ? process?.MainWindowHandle ?? IntPtr.Zero : IntPtr.Zero;
+        titleBadges.TryGetValue(p.Id, out var badge);
+        if (badge != null && (badge.Target != target || !badge.IsAlive))
+        {
+            titleBadges.Remove(p.Id);
+            badge.Close();
+            badge = null;
+        }
+        if (target == IntPtr.Zero) return;
+        if (badge == null)
+        {
+            badge = new InstanceTitleBadge(target);
+            titleBadges[p.Id] = badge;
+        }
+        badge.SetProfile(p);
+        badge.Track();
+    }
 
     private void ShowUpdates()
     {
@@ -228,10 +272,12 @@ public partial class MainWindow : Window
         var local = now.ToLocalTime();
         TodayRate.Text = daily.Speed;
         TodayOutput.Text = daily.Tokens;
+        TodayTotal.Text = $"总 token {daily.Total:N0}";
         TodayDuration.Text = daily.Duration;
         TodayFirstToken.Text = daily.FirstToken.Average;
         FirstTokenPanel.ToolTip = daily.FirstToken.Hint;
-        TodaySummary.Text = incomplete ? "部分记录暂不可读" : $"{local:MM/dd}   ·   {daily.Turns} 轮有输出";
+        TodaySummary.Text = incomplete ? $"部分记录暂不可读   ·   总 token {daily.Total:N0}" :
+            $"{local:MM/dd}   ·   {daily.Turns} 轮有输出   ·   总 token {daily.Total:N0}";
         var peak = daily.Hourly.Max();
         foreach (var hour in hours) hour.Update(daily.Hourly[hour.Hour], peak, local.Hour);
     }
@@ -284,7 +330,7 @@ public partial class MainWindow : Window
         if (args.Length >= 2 && args[0] == "--capture")
         {
             Window target = args.Length > 2 && args[2] == "monitor" ? monitor :
-                System.Windows.Application.Current.Windows.OfType<Window>().LastOrDefault(w => w.IsVisible && w != monitor) ?? this;
+                System.Windows.Application.Current.Windows.OfType<Window>().LastOrDefault(w => w.IsVisible && w != monitor && w is not InstanceTitleBadge) ?? this;
             CaptureWindow(target, args[1]);
             return;
         }
@@ -313,6 +359,7 @@ public partial class MainWindow : Window
         {
             using var process = Launcher.Live(p);
             using var terminal = Launcher.LiveCli(p);
+            SyncTitleBadge(p, process);
             if (p.PendingMigration) p.Status = "等待迁移旧公司记录";
             else if (process != null || terminal != null)
             {
@@ -402,15 +449,15 @@ public partial class MainWindow : Window
         if (chosen.Count == 0) { Footer.Text = "请先勾选要启动的实例。"; return; }
         await Guard(async () => { var failed = new System.Collections.Generic.List<string>(); foreach (var p in chosen) { try { await launcher.Launch(p); } catch (Exception ex) { store.Log(p, ex.Message); failed.Add(p.Name + "：" + p.LastError); } } if (failed.Count > 0) throw new InvalidOperationException(string.Join("\n", failed)); });
     }
-    private void NewClick(object sender, RoutedEventArgs e) { if(busy) return; var p = store.Create("", "ApiKey"); if (new EditorWindow(p, false) { Owner = this }.ShowDialog() == true) { store.Data.Profiles.Add(p); store.Save(); RefreshCards(); } }
+    private void NewClick(object sender, RoutedEventArgs e) { if(busy) return; var p = store.Create("", "ApiKey"); if (new EditorWindow(store, p, false) { Owner = this }.ShowDialog() == true) { store.Data.Profiles.Add(p); store.Save(); RefreshCards(); } }
     private void EditClick(object sender, RoutedEventArgs e)
     {
-        var p = Target(sender); if (new EditorWindow(p, true) { Owner = this }.ShowDialog() == true) { store.Save(); RefreshCards(); Footer.Text = "配置已保存。额度设置立即生效，连接和模型设置在下次启动时应用。"; }
+        var p = Target(sender); if (new EditorWindow(store, p, true) { Owner = this }.ShowDialog() == true) { store.Save(); RefreshCards(); Footer.Text = "配置已保存。额度设置立即生效，连接和模型设置在下次启动时应用。"; }
     }
     private void CopyClick(object sender, RoutedEventArgs e)
     {
         var p = Duplicate(Target(sender));
-        if (new EditorWindow(p, false) { Owner = this }.ShowDialog() == true) { store.Data.Profiles.Add(p); store.Save(); RefreshCards(); Footer.Text = p.AuthKind == "ChatGPT" ? "副本已创建。启动后请使用同一账号重新完成官方登录。" : "副本已创建，聊天和配置独立保存。"; }
+        if (new EditorWindow(store, p, false) { Owner = this }.ShowDialog() == true) { store.Data.Profiles.Add(p); store.Save(); RefreshCards(); Footer.Text = p.AuthKind == "ChatGPT" ? "副本已创建。启动后请使用同一账号重新完成官方登录。" : "副本已创建，聊天和配置独立保存。"; }
     }
     private Profile Duplicate(Profile original)
     {

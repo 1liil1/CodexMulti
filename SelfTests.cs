@@ -18,6 +18,61 @@ public static class SelfTests
         void Assert(bool condition, string message) { if (!condition) throw new Exception(message); }
         async Task Test(string name, Func<Task> test) { try { await test(); results.Add("PASS " + name); } catch (Exception ex) { results.Add("FAIL " + name + ": " + Secrets.Redact(ex.ToString())); } }
         var store = new Store(root); store.Load(false);
+        await Test("Desktop discovery: registered layouts, portable override and CLI exclusion", () =>
+        {
+            var portable = Path.Combine(root, "portable client");
+            var direct = Path.Combine(portable, "Codex.exe");
+            Directory.CreateDirectory(portable);
+            File.WriteAllText(direct, "");
+            Assert(!DesktopDiscovery.IsGui(direct), "CLI misidentified as desktop");
+            Directory.CreateDirectory(Path.Combine(portable, "resources"));
+            File.WriteAllText(Path.Combine(portable, "resources", "app.asar"), "");
+            Assert(DesktopDiscovery.Find(direct) == direct, "Custom GUI path was ignored");
+            Assert(DesktopDiscovery.Layouts(portable).Contains(Path.Combine(portable, "app", "Codex.exe")) &&
+                DesktopDiscovery.Layouts(portable).Contains(Path.Combine(portable, "ChatGPT.exe")), "Package layout missing");
+            Assert(DesktopDiscovery.ShortcutTarget(Path.Combine(portable, "missing.lnk")) == null, "Missing shortcut accepted");
+            var linkPath = Path.Combine(portable, "Codex.lnk");
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+            dynamic shortcut = shell.CreateShortcut(linkPath);
+            try
+            {
+                shortcut.TargetPath = direct;
+                shortcut.Save();
+                Assert(DesktopDiscovery.ShortcutTarget(linkPath) == direct, "Direct desktop shortcut did not resolve");
+            }
+            finally
+            {
+                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shortcut);
+                System.Runtime.InteropServices.Marshal.FinalReleaseComObject(shell);
+            }
+            return Task.CompletedTask;
+        });
+        await Test("Desktop update: same-version cache, new manifests and instance title privacy", () =>
+        {
+            var p = store.Create("Demo", "ApiKey");
+            p.BaseUrl = "https://user:secret@example.invalid:8443/private?key=redacted";
+            Assert(InstanceTitleBadge.Caption(p) == "Demo  ·  example.invalid:8443", "Title disclosed a path or credential");
+            var gui = Path.Combine(root, "desktop", "ChatGPT.exe");
+            var bundle = Path.Combine(root, "desktop/resources/plugins/openai-bundled/plugins");
+            var cache = Path.Combine(p.Home, "plugins/cache/openai-bundled");
+            void Manifest(string folder, string name, string version)
+            {
+                var dir = Path.Combine(folder, ".codex-plugin");
+                Directory.CreateDirectory(dir);
+                File.WriteAllText(Path.Combine(dir, "plugin.json"), JsonSerializer.Serialize(new { name, version }));
+            }
+            Manifest(Path.Combine(bundle, "browser"), "browser", "2.0.0");
+            Manifest(Path.Combine(bundle, "chrome"), "chrome", "2.0.0");
+            Manifest(Path.Combine(cache, "browser/1.0.0"), "browser", "1.0.0");
+            File.WriteAllText(Path.Combine(bundle, "browser/helper.js"), "test");
+            var start = Launcher.BuildStartInfo(p, gui);
+            DesktopPlugins.PrepareStart(start, p, gui);
+            Assert(start.Environment["CODEX_ELECTRON_BUNDLED_PLUGINS_FORCE_RELOAD"] == "browser", "Wrong reload set");
+            Assert(DesktopPlugins.Stage(p, gui) == 1 && DesktopPlugins.Stage(p, gui) == 0, "Plugin update is not idempotent");
+            Assert(File.Exists(Path.Combine(cache,"browser/2.0.0/helper.js")) && Directory.Exists(Path.Combine(cache,"browser/1.0.0")) &&
+                !Directory.Exists(Path.Combine(cache,"chrome")), "Incorrect cache publication");
+            return Task.CompletedTask;
+        });
         await Test("Stable releases, GitHub fallback, checksum and extraction boundaries", () => UpdateTests.Run(root));
         await Test("Quota: wallet, optional cap, different weeks and manual override", QuotaTests.Wallet);
         await Test("Quota: personal, native subscription, key limits and stale data", QuotaTests.Limits);
@@ -37,8 +92,8 @@ public static class SelfTests
                 type = "token_count",
                 info = new
                 {
-                    total_token_usage = new { output_tokens = total, input_tokens = 90000 },
-                    last_token_usage = new { output_tokens = last, reasoning_output_tokens = last / 2 }
+                    total_token_usage = new { output_tokens = total, input_tokens = 90000L, total_tokens = total + 90000L },
+                    last_token_usage = new { output_tokens = last, input_tokens = 90000L, total_tokens = last + 90000L, reasoning_output_tokens = last / 2 }
                 }
             });
             string Start(int seconds, string turn) => Event(seconds, new { type = "task_started", turn_id = turn });
@@ -55,6 +110,8 @@ public static class SelfTests
             var results = reader.Poll(sources, now, stopped);
             var sum = DailyUsage.Combine(results.Select(x => x.Today));
             Assert(sum.Output == 300 && sum.Turns == 2 && sum.Hourly.Sum() == 300, "Daily output or turn deduplication failed");
+            Assert(sum.InputTokens == 180000 && sum.TotalTokens == 180300,
+                $"Input and total token aggregation failed ({sum.InputTokens},{sum.TotalTokens})");
             Assert(sum.ActiveTime.TotalSeconds == 20 && sum.Rate == 15, "Overlapping windows counted twice");
             Assert(results[0].Today.Rate == 10 && results[1].Today.Output == 200, "Stopped or archived work missing");
             File.AppendAllText(live, Start(300, "c") + Count(309, 10030, 30) + Event(310, new { type = "turn_aborted", turn_id = "c" }));
@@ -108,6 +165,7 @@ public static class SelfTests
             var updated = new Reminder(a, item);
             Assert(updated != pending && updated.Label.Contains("首字 1.25 秒") && a.DailyFirstToken == "1.00 秒",
                 "Late first token was not associated with its own reminder");
+            Assert(a.FirstTokenPoints.Count == 2, $"First token chart did not expose completed samples ({a.FirstTokenPoints.Count})");
             Assert(reader.Poll(sources, now.AddDays(1)).All(s => s.Today.FirstToken.Average == "—"), "Stale first tokens");
             return Task.CompletedTask;
         });
@@ -237,7 +295,8 @@ public static class SelfTests
             var split = Usage(0, 90, 90);
             File.AppendAllText(third, split[..15]);
             var result = scanner.Poll(sources, now);
-            Assert(result[0].Threads.Length == 2 && Math.Abs(result[0].Rate - 40) < 0.001, "Concurrent rates or cumulative deduplication failed");
+            Assert(result[0].Threads.Length == 2 && Math.Abs(result[0].Rate - 40) < 0.001,
+                $"Concurrent rates or cumulative deduplication failed ({result[0].Rate}, {string.Join(";", result[0].Threads.Select(x => $"{x.Output}/{x.Rate:0.###}/{x.HasSample}"))})");
             Assert(result[0].Threads.Single(x => x.IsCli).Output == 300, "CLI thread detection failed");
             Assert(!result[1].Threads.Single().HasSample, "Partial event counted");
             File.AppendAllText(third, split[15..]);
@@ -314,6 +373,7 @@ public static class SelfTests
             store.Data.Profiles.RemoveAll(profile => profile == running || profile == archived);
             return Task.CompletedTask;
         });
+        await Test("Editor model preview: unsaved profiles, fallback, cancellation and changed credentials",()=>ModelCatalogTests.Preview(root));
         await Test("Model refresh: endpoint fallback, catalog compatibility, future IDs, failure preservation, credential isolation",()=>ModelCatalogTests.Run(root));
         await Test("Stopping one instance tree also closes orphaned helpers and preserves another tree", async () =>
         {

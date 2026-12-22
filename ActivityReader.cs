@@ -23,6 +23,8 @@ internal sealed class TurnMeter(string threadId, DateTimeOffset midnight)
     private DateTimeOffset started;
     private DateTimeOffset previous;
     private long? cumulative;
+    private long? cumulativeTotal;
+    private long? cumulativeInput;
     private string? turnId;
     private DailyTurn? current;
     private readonly List<DailyTurn> finished = new();
@@ -69,13 +71,28 @@ internal sealed class TurnMeter(string threadId, DateTimeOffset midnight)
                 var total = Tokens(info, "total_token_usage");
                 var last = Tokens(info, "last_token_usage");
                 var delta = cumulative.HasValue && total >= cumulative ? total - cumulative : last;
+                var totalTokens = Tokens(info, "total_token_usage", "total_tokens");
+                var lastTotalTokens = Tokens(info, "last_token_usage", "total_tokens");
+                var totalDelta = cumulativeTotal.HasValue && totalTokens >= cumulativeTotal
+                    ? totalTokens - cumulativeTotal : lastTotalTokens;
+                var inputTokens = Tokens(info, "total_token_usage", "input_tokens");
+                var lastInputTokens = Tokens(info, "last_token_usage", "input_tokens");
+                var inputDelta = cumulativeInput.HasValue && inputTokens >= cumulativeInput
+                    ? inputTokens - cumulativeInput : lastInputTokens;
                 cumulative = total;
-                if (!Running || delta is not > 0 || at < previous) break;
-                intervals.Enqueue(new Interval(previous, at, delta.Value));
-                current?.AddBatch(previous, at, delta.Value, midnight);
-                Output += delta.Value;
+                cumulativeTotal = totalTokens;
+                cumulativeInput = inputTokens;
+                if (!Running || (delta is not > 0 && totalDelta is not > 0 && inputDelta is not > 0) || at < previous) break;
+                if (delta is > 0)
+                {
+                    intervals.Enqueue(new Interval(previous, at, delta.Value));
+                    current?.AddBatch(previous, at, delta.Value, midnight);
+                }
+                if (totalDelta is > 0 || inputDelta is > 0)
+                    current?.AddUsage(previous, at, totalDelta ?? delta ?? 0, inputDelta ?? 0, midnight);
+                if (delta is > 0) Output += delta.Value;
                 previous = at;
-                Sampled = true;
+                if (delta is > 0) Sampled = true;
                 break;
         }
         LastEvent = at;
@@ -114,10 +131,10 @@ internal sealed class TurnMeter(string threadId, DateTimeOffset midnight)
         }
     }
 
-    private static long? Tokens(JsonElement info, string key)
+    private static long? Tokens(JsonElement info, string key, string field = "output_tokens")
     {
         if (info.TryGetProperty(key, out var usage) && usage.ValueKind == JsonValueKind.Object &&
-            usage.TryGetProperty("output_tokens", out var value) && value.TryGetInt64(out var tokens) && tokens >= 0)
+            usage.TryGetProperty(field, out var value) && value.TryGetInt64(out var tokens) && tokens >= 0)
             return tokens;
         return null;
     }

@@ -15,6 +15,26 @@ using System.Threading.Tasks;
 
 namespace CodexMulti;
 
+internal sealed record ModelPreview(string Source, List<string> Choices, string? Catalog, DateTimeOffset Retrieved)
+{
+    // The editor may have changed or closed while the provider was responding.
+    public void Apply(Profile profile)
+    {
+        if (Source != ModelCatalog.SourceIdentity(profile))
+            throw new InvalidOperationException("服务配置已变化，请重新展开模型列表。");
+        var revision = "";
+        if (Catalog != null)
+        {
+            ModelCatalog.Persist(profile, Catalog);
+            revision = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Catalog)));
+        }
+        profile.AvailableModels = Choices;
+        profile.ModelsSource = Source;
+        profile.ModelCatalogRevision = revision;
+        profile.ModelsRefreshedAt = Retrieved;
+    }
+}
+
 public sealed class ModelCatalog : IDisposable
 {
     private readonly Store store;
@@ -23,10 +43,13 @@ public sealed class ModelCatalog : IDisposable
     public ModelCatalog(Store store, HttpMessageHandler? handler = null)
     {
         this.store=store;
-        http=new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect=false })
+        http=new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false })
         { Timeout=TimeSpan.FromSeconds(20), MaxResponseContentBufferSize=16*1024*1024 };
     }
     public static string CatalogPath(Profile p) => Path.Combine(p.Home,"codex-multi-models.json");
+    internal static bool SameService(string stored, string entered) =>
+        Uri.TryCreate(stored, UriKind.Absolute, out var a) && Uri.TryCreate(entered, UriKind.Absolute, out var b) &&
+        a.GetLeftPart(UriPartial.Authority) == b.GetLeftPart(UriPartial.Authority);
     public static string SourceIdentity(Profile p) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         p.AuthKind+"\n"+Path.GetFullPath(p.Home)+"\n"+p.BaseUrl.TrimEnd('/')+"\n"+(p.AuthKind=="ApiKey" ? Secrets.Unprotect(p.ProtectedKey) : ""))));
     public static bool IsCurrent(Profile p) => p.ModelsSource.Length>0 && p.ModelsSource==SourceIdentity(p);
@@ -34,15 +57,23 @@ public sealed class ModelCatalog : IDisposable
     public static IReadOnlyList<string> Choices(Profile p) => IsCurrent(p) ? p.AvailableModels : Array.Empty<string>();
     public async Task<int> Refresh(Profile p)
     {
+        var result = await Preview(p);
+        result.Apply(p);
+        return result.Choices.Count;
+    }
+
+    internal async Task<ModelPreview> Preview(Profile p, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
         if(p.PendingMigration) throw new InvalidOperationException("请先迁移此实例，再刷新模型。");
         var identity=SourceIdentity(p);
         List<string> choices;
-        string revision="";
+        string? text = null;
         if(p.AuthKind=="ChatGPT")
         {
             var auth=Path.Combine(p.Home,"auth.json");
             if(!File.Exists(auth)) throw new InvalidOperationException("请先在此实例完成 ChatGPT 登录，再刷新模型。");
-            var response=await NativeModels.List(p,FindCli(p, store));
+            var response=await NativeModels.List(p,FindCli(p, store), token: token);
             choices=response.Where(m=>!m.Hidden).Select(m=>m.Id).Distinct(StringComparer.Ordinal).ToList();
             if(choices.Count==0) throw new InvalidOperationException("官方模型列表为空，原模型列表已保留。");
         }
@@ -50,54 +81,75 @@ public sealed class ModelCatalog : IDisposable
         {
             var key=Secrets.Unprotect(p.ProtectedKey);
             if(string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("此实例尚未配置 API Key。");
-            var remote=await Fetch(p.BaseUrl,key);
-            var catalog=Build(remote,GetTemplates());
+            var remote=await Fetch(p.BaseUrl,key,token);
+            token.ThrowIfCancellationRequested();
+            var metadata = GetTemplates();
+            // A first-time user may not have started the desktop client yet. Model IDs are
+            // still usable even if we cannot generate a full native catalog on this machine.
+            if (!metadata.Values.Any(m => m["visibility"]?.GetValue<string>() == "list") &&
+                Candidates(remote).Any(item => item.Entry is not JsonObject obj || obj["model_messages"] is not JsonObject))
+            {
+                choices = Candidates(remote).Select(item => item.Id).ToList();
+                return new(identity, choices, null, DateTimeOffset.Now);
+            }
+            var catalog=Build(remote,metadata);
             var models=(JsonArray)catalog["models"]!;
             choices=models.OfType<JsonObject>().Where(m=>m["visibility"]?.GetValue<string>()!="hide")
                 .OrderBy(m=>m["priority"]?.GetValue<int>() ?? 1000).Select(m=>m["slug"]!.GetValue<string>()).ToList();
             if(choices.Count==0) throw new InvalidOperationException("服务未返回可用于 Codex 的模型，原列表已保留。");
-            var text=catalog.ToJsonString();
-            // Do not rewrite auth.json or the active model when refreshing a catalog.
-            Persist(p,text);
-            revision=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+            text=catalog.ToJsonString();
         }
-        p.AvailableModels=choices;p.ModelsSource=identity;p.ModelCatalogRevision=revision;p.ModelsRefreshedAt=DateTimeOffset.Now;
-        return choices.Count;
+        token.ThrowIfCancellationRequested();
+        return new(identity, choices, text, DateTimeOffset.Now);
     }
-    internal async Task<JsonArray> Fetch(string baseUrl,string key)
+    internal async Task<JsonArray> Fetch(string baseUrl,string key,CancellationToken token=default)
     {
-        if(!Uri.TryCreate(baseUrl.TrimEnd('/')+"/",UriKind.Absolute,out var address) || address.Scheme is not ("http" or "https") || address.UserInfo.Length>0)
+        if(!Uri.TryCreate(baseUrl.TrimEnd('/')+"/",UriKind.Absolute,out var address) || address.Scheme is not ("http" or "https") ||
+            address.UserInfo.Length>0 || address.Query.Length>0 || address.Fragment.Length>0)
             throw new InvalidOperationException("服务地址无效，请先编辑此实例的 Base URL。");
-        var candidates=new List<string>{baseUrl.TrimEnd('/')+"/models"};
-        if(!address.AbsolutePath.TrimEnd('/').EndsWith("/v1",StringComparison.OrdinalIgnoreCase)) candidates.Add(baseUrl.TrimEnd('/')+"/v1/models");
-        foreach(var url in candidates)
+        var candidates=new List<Uri>{new(address,"models")};
+        if(!address.AbsolutePath.TrimEnd('/').EndsWith("/v1",StringComparison.OrdinalIgnoreCase)) candidates.Add(new(address,"v1/models"));
+        foreach (var url in candidates)
         {
             using var request=new HttpRequestMessage(HttpMethod.Get,url);
             request.Headers.Authorization=new AuthenticationHeaderValue("Bearer",key);
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            using var response=await http.SendAsync(request);
+            using var response=await http.SendAsync(request,token);
             if(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed) continue;
             if(!response.IsSuccessStatusCode) throw new InvalidOperationException($"模型刷新失败：服务返回 HTTP {(int)response.StatusCode}。原列表已保留。");
             try
             {
-                var node=JsonNode.Parse(await response.Content.ReadAsStringAsync());
-                var models=node as JsonArray ?? node?["data"] as JsonArray ?? node?["models"] as JsonArray;
+                var node=JsonNode.Parse(await response.Content.ReadAsStringAsync(token));
+                var models=node as JsonArray ?? (node as JsonObject)?["data"] as JsonArray ?? (node as JsonObject)?["models"] as JsonArray;
+                if (models == null && url != candidates[^1]) continue;
                 if(models==null || models.Count==0) throw new InvalidOperationException("模型列表为空或格式不受支持，原列表已保留。");
                 return models;
             }
+            // Some gateways return the HTML dashboard with HTTP 200 for an unknown /models route.
+            catch(JsonException) when (url != candidates[^1]) { continue; }
             catch(JsonException) {throw new InvalidOperationException("服务返回的模型列表不是有效 JSON，原列表已保留。");}
         }
         throw new InvalidOperationException("此服务未提供 /models 或 /v1/models 接口，原列表已保留。");
     }
-    internal static JsonObject Build(JsonArray remote,Dictionary<string,JsonObject> metadata)
+    private static IEnumerable<(string Id, JsonNode Entry)> Candidates(JsonArray remote)
     {
-        var result=new JsonArray();var seen=new HashSet<string>(StringComparer.Ordinal);
+        var seen=new HashSet<string>(StringComparer.Ordinal);
         foreach(var entry in remote.Take(1000))
         {
-            var id=entry is JsonValue scalar && scalar.TryGetValue<string>(out var value) ? value : entry?["id"]?.GetValue<string>() ?? entry?["slug"]?.GetValue<string>();
-            if(string.IsNullOrWhiteSpace(id) || id.Length>200 || id.Any(char.IsControl) || !seen.Add(id)) continue;
-            var type=entry is JsonObject obj ? obj["type"]?.GetValue<string>() ?? "" : "";
+            var obj = entry as JsonObject;
+            var name = obj == null ? entry : obj["id"] ?? obj["slug"];
+            if (name is not JsonValue scalar || !scalar.TryGetValue<string>(out var id) ||
+                string.IsNullOrWhiteSpace(id) || id.Length > 200 || id.Any(char.IsControl) || !seen.Add(id)) continue;
+            var type = obj?["type"]?.ToString() ?? "";
             if(id.StartsWith("gpt-image-",StringComparison.OrdinalIgnoreCase) || type.Contains("image",StringComparison.OrdinalIgnoreCase) || type.Contains("embedding",StringComparison.OrdinalIgnoreCase)) continue;
+            yield return (id, entry!);
+        }
+    }
+    internal static JsonObject Build(JsonArray remote,Dictionary<string,JsonObject> metadata)
+    {
+        var result = new JsonArray();
+        foreach (var (id, entry) in Candidates(remote))
+        {
             JsonObject model;
             if(entry is JsonObject supplied && supplied["model_messages"] is JsonObject) model=(JsonObject)supplied.DeepClone();
             else if(metadata.TryGetValue(id,out var exact)) model=(JsonObject)exact.DeepClone();
@@ -194,7 +246,7 @@ public sealed class ModelCatalog : IDisposable
 internal sealed record NativeModel(string Id,bool Hidden);
 internal static class NativeModels
 {
-    public static Task<List<NativeModel>> List(Profile p,string executable,string? catalogOverride=null)
+    public static Task<List<NativeModel>> List(Profile p,string executable,string? catalogOverride=null,CancellationToken token=default)
         => Query(p, executable, async rpc =>
         {
             var result=new List<NativeModel>();string? cursor=null;var id=2;
@@ -205,7 +257,7 @@ internal static class NativeModels
                 cursor=response["nextCursor"]?.GetValue<string>();
             }while(cursor!=null && id<30);
             return result;
-        }, catalogOverride);
+        }, catalogOverride, token);
 
     public static Task<JsonObject> RateLimits(Profile p, string executable, CancellationToken token)
         => Query(p, executable, rpc => rpc(2, "account/rateLimits/read", new JsonObject()), null, token);

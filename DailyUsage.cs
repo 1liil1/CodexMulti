@@ -55,6 +55,8 @@ internal sealed class DailyTurn(string id, DateTimeOffset start)
     public DateTimeOffset LastSample { get; private set; } = start;
     public DateTimeOffset? End { get; set; }
     public long Output { get; private set; }
+    public long InputTokens { get; private set; }
+    public long TotalTokens { get; private set; }
     public long[] Hourly { get; } = new long[24];
 
     public void AddBatch(DateTimeOffset from, DateTimeOffset to, long tokens, DateTimeOffset midnight)
@@ -70,6 +72,15 @@ internal sealed class DailyTurn(string id, DateTimeOffset start)
         Hourly[to.ToLocalTime().Hour] += tokens;
         LastSample = to;
     }
+
+    public void AddUsage(DateTimeOffset from, DateTimeOffset to, long totalTokens, long inputTokens, DateTimeOffset midnight)
+    {
+        if (to < midnight || to < from) return;
+        double share = from < midnight && to > from
+            ? (to - midnight).TotalSeconds / (to - from).TotalSeconds : 1;
+        TotalTokens += Math.Max(0, (long)Math.Round(totalTokens * share));
+        InputTokens += Math.Max(0, (long)Math.Round(inputTokens * share));
+    }
 }
 
 internal sealed class DailyUsage
@@ -78,12 +89,15 @@ internal sealed class DailyUsage
     private readonly List<ActiveSpan> spans = new();
     public long[] Hourly { get; } = new long[24];
     public long Output { get; private set; }
+    public long InputTokens { get; private set; }
+    public long TotalTokens { get; private set; }
     public FirstTokenStats FirstToken { get; private init; } = new([]);
     public int Turns { get; private set; }
     public TimeSpan ActiveTime { get; private set; }
     public double Rate => Output / Math.Max(1, ActiveTime.TotalSeconds);
     public string Speed => Output == 0 ? "—" : Rate.ToString("N1", CultureInfo.InvariantCulture);
     public string Tokens => Output.ToString("N0", CultureInfo.InvariantCulture);
+    public string Total => TotalTokens.ToString("N0", CultureInfo.InvariantCulture);
     public string Duration => ActiveTime.TotalHours >= 1
         ? $"{(int)ActiveTime.TotalHours} 小时 {ActiveTime.Minutes:00} 分"
         : ActiveTime.TotalMinutes >= 1 ? $"{ActiveTime.Minutes} 分 {ActiveTime.Seconds:00} 秒"
@@ -101,13 +115,15 @@ internal sealed class DailyUsage
         foreach (var group in turns.GroupBy(turn => turn.Id))
         {
             var turn = group.MaxBy(t => t.Output)!;
-            if (turn.Output == 0) continue;
+            if (turn.Output == 0 && turn.InputTokens == 0 && turn.TotalTokens == 0) continue;
             var start = turn.Start < midnight ? midnight : turn.Start;
             var end = turn.End ?? turn.LastSample;
             if (end > now) end = now;
             if (end < start) continue;
             usage.spans.Add(new ActiveSpan(start, end));
             usage.Output += turn.Output;
+            usage.InputTokens += turn.InputTokens;
+            usage.TotalTokens += turn.TotalTokens > 0 ? turn.TotalTokens : turn.Output;
             usage.Turns++;
             usage.AddHours(turn.Hourly);
         }
@@ -123,6 +139,8 @@ internal sealed class DailyUsage
         foreach (var instance in all)
         {
             usage.Output += instance.Output;
+            usage.InputTokens += instance.InputTokens;
+            usage.TotalTokens += instance.TotalTokens;
             usage.Turns += instance.Turns;
             usage.spans.AddRange(instance.spans);
             usage.AddHours(instance.Hourly);

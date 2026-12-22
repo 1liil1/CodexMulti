@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>CodexMulti</AssemblyName>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <Version>1.6.0</Version>
+    <Version>1.8.1</Version>
     <ApplicationIcon>Assets/CodexMulti.ico</ApplicationIcon>
     <DefaultItemExcludes>$(DefaultItemExcludes);tests/**;publish/**</DefaultItemExcludes>
   </PropertyGroup>

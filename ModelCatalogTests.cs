@@ -21,6 +21,47 @@ internal static class ModelCatalogTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken cancellationToken)
         {Calls.Add((request.RequestUri!.ToString(),request.Headers.Authorization?.Parameter));return Task.FromResult(Reply(request.RequestUri.ToString()));}
     }
+    public static async Task Preview(string root)
+    {
+        void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
+        var store = new Store(Path.Combine(root, "model-preview"));
+        store.Load(false);
+        var draft = store.Create("", "ApiKey");
+        draft.BaseUrl = "https://editor.invalid";
+        draft.ProtectedKey = Secrets.Protect("preview-fixture");
+        var handler = new ReplyHandler { Reply = url => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(url.EndsWith("/v1/models")
+                ? """{"data":[{"id":"chat","model_messages":{}},{"id":"gpt-image-only"},{"id":"chat"}]}"""
+                : "<html>dashboard</html>")
+        } };
+        using var service = new ModelCatalog(store, handler);
+        var result = await service.Preview(draft);
+        Check(result.Choices.SequenceEqual(["chat"]) && handler.Calls.Count == 2, "Missing first-run choices or fallback");
+        Check(!Directory.Exists(draft.Home) && draft.AvailableModels.Count == 0, "Unsaved form wrote configuration");
+        draft.ProtectedKey = Secrets.Protect("changed-fixture");
+        try { result.Apply(draft); throw new Exception("A stale preview was accepted"); }
+        catch (InvalidOperationException) { }
+        Check(!Directory.Exists(draft.Home), "Changed credentials wrote a stale catalog");
+        draft.ProtectedKey = Secrets.Protect("preview-fixture");
+        draft.Model = "chat";
+        result.Apply(draft);
+        Check(ModelCatalog.HasCatalog(draft) && ModelCatalog.Choices(draft).Single() == "chat" &&
+            !File.Exists(Path.Combine(draft.Home,"auth.json")), "Saving a preview failed or wrote authentication");
+        Check(!ModelCatalog.SameService(draft.BaseUrl, "https://different.invalid") &&
+            !ModelCatalog.SameService(draft.BaseUrl, "http://editor.invalid") &&
+            !ModelCatalog.SameService(draft.BaseUrl, "https://editor.invalid:1234") &&
+            ModelCatalog.SameService(draft.BaseUrl, "https://editor.invalid/v1/"), "Stored key origin mismatch");
+        handler.Reply = _ => new(HttpStatusCode.OK) { Content = new StringContent("""["fresh-model"]""") };
+        var initial = await service.Preview(draft);
+        Check(initial.Choices.Single() == "fresh-model" && draft.AvailableModels.Single() == "chat",
+            "Missing native metadata blocked first-run selection or mutated existing choices");
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try { await service.Preview(draft, cancelled.Token); throw new Exception("Ignored cancellation"); }
+        catch (OperationCanceledException) { }
+        Check(handler.Calls.Count == 3, "Cancelled request contacted provider");
+    }
     public static async Task Run(string root)
     {
         void Assert(bool condition,string message){if(!condition)throw new Exception(message);}

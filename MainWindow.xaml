@@ -44,6 +44,7 @@
     <Border Background="#15161C" BorderBrush="#2A2C36" BorderThickness="0,0,0,1" Padding="28,17">
       <DockPanel>
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+          <Button x:Name="DesktopUpdateButton" Content="客户端与插件" Click="DesktopUpdateClick" Margin="0,0,9,0" ToolTip="检查 Codex 版本、升级客户端及配套插件"/>
           <Button x:Name="MonitorButton" Click="MonitorClick" Margin="0,0,9,0" ToolTip="显示或隐藏独立的速度悬浮窗">
             <StackPanel Orientation="Horizontal">
               <Path Data="M0,7 L4,7 7,1 11,13 14,7 18,7" Stroke="{StaticResource Green}" StrokeLineJoin="Round" StrokeThickness="1.7" VerticalAlignment="Center"/>
@@ -104,7 +105,8 @@
                 <TextBlock Text="tok/s" Foreground="#C0B2E6" FontWeight="SemiBold" FontSize="14" Margin="7,14,0,0"/>
               </StackPanel>
             </Viewbox>
-            <TextBlock x:Name="TodaySummary" Text="正在汇总…" Style="{StaticResource Small}" Foreground="#B8AFCE"/>
+            <TextBlock x:Name="TodaySummary" Text="正在汇总…" Style="{StaticResource Small}" Foreground="#B8AFCE"
+                       ToolTip="总 token 包含输入、输出和缓存相关 token，以 Codex 本地 token_count 记录为准。"/>
           </StackPanel>
           <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="#454052" Padding="22,0,0,0">
             <Grid>
@@ -120,6 +122,8 @@
                   <Viewbox StretchDirection="DownOnly" HorizontalAlignment="Left" Margin="0,3,0,0">
                     <TextBlock x:Name="TodayOutput" Text="—" Style="{StaticResource Number}" FontSize="21"/>
                   </Viewbox>
+                  <TextBlock x:Name="TodayTotal" Text="总 token —" Style="{StaticResource Small}" Foreground="#B8AFCE"
+                             Margin="0,1,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="1" Margin="0,0,8,0" ToolTip="今天有输出的回合合计活跃时长，重叠部分只计一次">
                   <TextBlock Text="活跃时长" Style="{StaticResource Small}"/>
@@ -356,10 +360,20 @@
                       </Button>
                       <TextBlock Grid.Column="5" Visibility="{DynamicResource speedVisibility}" Text="{Binding DailySpeed}" FontSize="15" FontWeight="SemiBold"
                                  Foreground="{StaticResource Accent}" ToolTip="{Binding DailyHint}"/>
-                      <TextBlock Grid.Column="6" Visibility="{DynamicResource ttftVisibility}" Text="{Binding DailyFirstToken}" FontSize="14" FontWeight="SemiBold"
-                                 Foreground="#E1E4F0" ToolTip="{Binding FirstTokenHint}"/>
+                      <Grid Grid.Column="6" Visibility="{DynamicResource ttftVisibility}" ToolTip="{Binding FirstTokenHint}">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="18"/></Grid.RowDefinitions>
+                        <TextBlock Text="{Binding DailyFirstToken}" FontSize="14" FontWeight="SemiBold" Foreground="#E1E4F0"/>
+                        <Viewbox Grid.Row="1" Stretch="Fill" Margin="0,2,12,0">
+                          <Canvas Width="74" Height="18" ClipToBounds="True">
+                            <Path Data="M0,17 H74" Stroke="#454A59" StrokeThickness="1"/>
+                            <Polyline Points="{Binding FirstTokenPoints}" Stroke="#C4B7FF" StrokeThickness="1.5" StrokeLineJoin="Round"
+                                      ToolTip="最近完成回合的首字耗时，单位为秒"/>
+                          </Canvas>
+                        </Viewbox>
+                      </Grid>
                       <StackPanel Grid.Column="7" Visibility="{DynamicResource outputVisibility}" VerticalAlignment="Center" Margin="0,0,16,0" ToolTip="{Binding DailyHint}">
-                        <TextBlock Text="{Binding DailyOutput}" FontWeight="SemiBold"/>
+                        <TextBlock Text="{Binding DailyOutput}" FontWeight="SemiBold"
+                                   ToolTip="{Binding DailyHint}"/>
                         <ProgressBar Value="{Binding Share, Mode=OneWay}" Minimum="0" Maximum="1" Height="4" Margin="0,7,0,0">
                           <ProgressBar.Template>
                             <ControlTemplate TargetType="ProgressBar">
